@@ -187,6 +187,9 @@ export function App() {
     try {
       const res = await apiClient.approveDispatch(dispatchId)
       setSnapshot(res.snapshot)
+      setLastSwarm((prev) =>
+        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
+      )
     } catch (err) {
       setErrorBanner(`Dispatch approval failed: ${err.message}`)
     } finally {
@@ -200,6 +203,9 @@ export function App() {
     try {
       const res = await apiClient.overrideDispatchRoute(dispatchId)
       setSnapshot(res.snapshot)
+      setLastSwarm((prev) =>
+        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
+      )
     } catch (err) {
       setErrorBanner(`Route override failed: ${err.message}`)
     } finally {
@@ -213,6 +219,9 @@ export function App() {
     try {
       const res = await apiClient.rejectDispatch(dispatchId)
       setSnapshot(res.snapshot)
+      setLastSwarm((prev) =>
+        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
+      )
     } catch (err) {
       setErrorBanner(`Dispatch rejection failed: ${err.message}`)
     } finally {

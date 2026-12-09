@@ -781,7 +781,6 @@ class SimulationEngine:
                 for v in self.vehicles
                 if v.status in (VehicleStatus.EN_ROUTE, VehicleStatus.REROUTING)
             ]
-            non_idle = [v for v in self.vehicles if v.status != VehicleStatus.IDLE]
 
             avg_eta = (
                 round(
@@ -789,10 +788,17 @@ class SimulationEngine:
                     1,
                 )
                 if active_vehicles
-                else 0.0
+                else (
+                    round(
+                        sum(d.primary_route.eta_minutes for d in active_orders) / len(active_orders),
+                        1,
+                    )
+                    if active_orders
+                    else 0.0
+                )
             )
             utilization = (
-                round((len(non_idle) / len(self.vehicles)) * 100.0, 1)
+                round((len(active_vehicles) / len(self.vehicles)) * 100.0, 1)
                 if self.vehicles
                 else 0.0
             )

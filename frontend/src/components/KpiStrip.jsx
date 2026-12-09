@@ -44,7 +44,7 @@ export function KpiStrip({ kpis, loading = false }) {
     },
     {
       label: 'Fleet Utilization (%)',
-      value: `${kpis?.fleet_utilization_pct ?? 0}%`,
+      value: `${Math.round(kpis?.fleet_utilization_pct ?? 0)}%`,
       unit: 'of 6 trucks',
       icon: Truck,
       accent: 'text-[#1967D2] bg-[#E8F0FE]',

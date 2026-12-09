@@ -252,6 +252,17 @@ describe('AegisSwarm Command Center Dashboard', () => {
     expect(screen.getByText('get_world_operational_summary()')).toBeInTheDocument()
     expect(screen.getByText('Negotiation & Revision Rounds')).toBeInTheDocument()
 
+    // Verify keyless OpenStreetMap tiles (no API KEY watermarked basemaps)
+    const tileLayer = screen.getByTestId('tile-layer')
+    expect(tileLayer.getAttribute('data-url')).toBe(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+    )
+
+    // Verify Dispatches tab renders active orders and stays in sync
+    fireEvent.click(screen.getByLabelText('Dispatch Governance Tab'))
+    expect(screen.getByText(/Route: DEP-SEC -> CAMP-MUSI/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Swarm Reasoning Trace Tab'))
+
     // Expand step 1 to verify deterministic engine read display
     fireEvent.click(screen.getByLabelText('Toggle details for Weather & Hazard Sentinel'))
     expect(screen.getByText('Deterministic Engine Read')).toBeInTheDocument()

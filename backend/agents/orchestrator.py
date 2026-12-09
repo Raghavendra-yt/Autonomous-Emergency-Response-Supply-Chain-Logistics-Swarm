@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
@@ -963,24 +964,50 @@ class SwarmOrchestrator:
             negotiation_conflicts,
         )
 
-    def run_swarm_cycle(
+    async def _run_stage1_parallel_async(
+        self, trigger_reason: str, force_fallback: bool
+    ) -> tuple[Any, ...]:
+        """Run Sentinel, Inventory, and Fleet concurrently via asyncio.gather."""
+        start_ns = time.perf_counter_ns()
+        (
+            (sentinel_res, sentinel_tools),
+            (inv_res, inv_tools),
+            (fleet_res, fleet_tools),
+        ) = await asyncio.gather(
+            asyncio.to_thread(self._run_sentinel, trigger_reason, force_fallback),
+            asyncio.to_thread(self._run_inventory, trigger_reason, force_fallback),
+            asyncio.to_thread(self._run_fleet, trigger_reason, force_fallback),
+        )
+        parallel_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+        return (
+            sentinel_res,
+            sentinel_tools,
+            inv_res,
+            inv_tools,
+            fleet_res,
+            fleet_tools,
+            parallel_ms,
+        )
+
+    def _finalize_from_stage1(
         self,
         *,
-        trigger_reason: str = "Manual Swarm Dispatch Cycle",
-        force_fallback: bool = False,
-        use_cache: bool = True,
+        state_hash: str,
+        trigger_reason: str,
+        force_fallback: bool,
+        use_cache: bool,
+        pipeline_start_ns: int,
+        stage1_results: tuple[Any, ...],
     ) -> SwarmCycleResponse:
-        """Execute Stage 1 concurrently (Sentinel/Inventory/Fleet) then Router & Coordinator."""
-        state_hash = self._compute_state_hash(trigger_reason, force_fallback)
-        if use_cache:
-            cached_hit = self._get_cached_cycle(state_hash)
-            if cached_hit is not None:
-                return cached_hit
-
-        pipeline_start_ns = time.perf_counter_ns()
-        sentinel_res, sentinel_tools_log, inv_res, inv_tools_log, fleet_res, fleet_tools_log, parallel_stage_ms = (
-            self._run_stage1_parallel(trigger_reason, force_fallback)
-        )
+        (
+            sentinel_res,
+            sentinel_tools_log,
+            inv_res,
+            inv_tools_log,
+            fleet_res,
+            fleet_tools_log,
+            parallel_stage_ms,
+        ) = stage1_results
         sentinel_out = sentinel_res.output
         inv_init_out = self._sanitize_inventory_output(inv_res.output)
         route_res, route_tools_log = self._run_routing(
@@ -1066,7 +1093,9 @@ class SwarmOrchestrator:
                 ["engine.depots", "engine.camps", "engine.suppliers", "engine.graph"],
                 [
                     f"{len(inv_out.allocations)} Allocations",
-                    "Split Fulfillment" if inv_out.split_fulfillment_required else "Single-Depot Match",
+                    "Split Fulfillment"
+                    if inv_out.split_fulfillment_required
+                    else "Single-Depot Match",
                     f"{len(inv_out.shortfalls)} Shortfalls",
                     f"{len(placed_procurements)} Procurements",
                 ],
@@ -1083,7 +1112,9 @@ class SwarmOrchestrator:
                 [
                     f"{fleet_out.available_count} Actionable Trucks",
                     f"{fleet_out.rerouting_count} Rerouting",
-                    f"Top: {fleet_out.ranked_vehicles[0].vehicle_id}" if fleet_out.ranked_vehicles else "No Fleet",
+                    f"Top: {fleet_out.ranked_vehicles[0].vehicle_id}"
+                    if fleet_out.ranked_vehicles
+                    else "No Fleet",
                 ],
                 fleet_out.rationale,
                 fleet_out.model_dump(),
@@ -1112,8 +1143,12 @@ class SwarmOrchestrator:
                 ["engine.snapshot", "engine.validate_dispatch_constraints"],
                 [
                     f"{len(applied_orders)} Dispatches",
-                    f"{len(negotiation_log)} Negotiations" if negotiation_log else "0 Conflicts",
-                    f"{review_count} Human Review" if review_count else "All Auto-Cleared",
+                    f"{len(negotiation_log)} Negotiations"
+                    if negotiation_log
+                    else "0 Conflicts",
+                    f"{review_count} Human Review"
+                    if review_count
+                    else "All Auto-Cleared",
                     f"{total_latency_ms} ms Total",
                 ],
                 coord_out.decision_rationale,
@@ -1122,7 +1157,9 @@ class SwarmOrchestrator:
         ]
 
         overall_mode: Any = (
-            "gemini" if modes_seen == {"gemini"} else ("fallback" if modes_seen == {"fallback"} else "hybrid")
+            "gemini"
+            if modes_seen == {"gemini"}
+            else ("fallback" if modes_seen == {"fallback"} else "hybrid")
         )
         response = SwarmCycleResponse(
             swarm_id=f"SWARM-{uuid.uuid4().hex[:8].upper()}",
@@ -1142,3 +1179,56 @@ class SwarmOrchestrator:
             self._store_cached_cycle(state_hash, response)
         self._record_cycle_metrics(response, from_cache=False)
         return response
+
+    async def run_swarm_cycle_async(
+        self,
+        *,
+        trigger_reason: str = "Manual Swarm Dispatch Cycle",
+        force_fallback: bool = False,
+        use_cache: bool = True,
+    ) -> SwarmCycleResponse:
+        """Execute Stage 1 concurrently via asyncio.gather then Router & Coordinator."""
+        state_hash = self._compute_state_hash(trigger_reason, force_fallback)
+        if use_cache:
+            cached_hit = self._get_cached_cycle(state_hash)
+            if cached_hit is not None:
+                return cached_hit
+
+        pipeline_start_ns = time.perf_counter_ns()
+        stage1_results = await self._run_stage1_parallel_async(
+            trigger_reason, force_fallback
+        )
+        return await asyncio.to_thread(
+            self._finalize_from_stage1,
+            state_hash=state_hash,
+            trigger_reason=trigger_reason,
+            force_fallback=force_fallback,
+            use_cache=use_cache,
+            pipeline_start_ns=pipeline_start_ns,
+            stage1_results=stage1_results,
+        )
+
+    def run_swarm_cycle(
+        self,
+        *,
+        trigger_reason: str = "Manual Swarm Dispatch Cycle",
+        force_fallback: bool = False,
+        use_cache: bool = True,
+    ) -> SwarmCycleResponse:
+        """Execute Stage 1 concurrently (Sentinel/Inventory/Fleet) then Router & Coordinator."""
+        state_hash = self._compute_state_hash(trigger_reason, force_fallback)
+        if use_cache:
+            cached_hit = self._get_cached_cycle(state_hash)
+            if cached_hit is not None:
+                return cached_hit
+
+        pipeline_start_ns = time.perf_counter_ns()
+        stage1_results = self._run_stage1_parallel(trigger_reason, force_fallback)
+        return self._finalize_from_stage1(
+            state_hash=state_hash,
+            trigger_reason=trigger_reason,
+            force_fallback=force_fallback,
+            use_cache=use_cache,
+            pipeline_start_ns=pipeline_start_ns,
+            stage1_results=stage1_results,
+        )

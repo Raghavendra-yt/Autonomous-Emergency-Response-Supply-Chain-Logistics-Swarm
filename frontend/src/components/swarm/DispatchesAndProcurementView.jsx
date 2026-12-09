@@ -53,6 +53,29 @@ export function DispatchesAndProcurementView({
               <span>Load: {Math.round(order.cargo_weight_kg)} kg</span>
             </div>
 
+            {order.primary_route?.node_ids?.length > 0 && (
+              <div className="text-[10px] font-mono text-[#1557B0] bg-[#E8F0FE] border border-[#D2E3FC] rounded-md px-2 py-1 truncate">
+                Route: {order.primary_route.node_ids.join(' -> ')}
+              </div>
+            )}
+
+            {order.cargo && (
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-[#3C4043]">
+                <span className="px-1.5 py-0.5 rounded bg-[#F8F9FA] border border-[#E8EAED]">
+                  Water: {order.cargo.water_liters ?? 0}L
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[#F8F9FA] border border-[#E8EAED]">
+                  Trauma: {order.cargo.trauma_kits ?? 0}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[#F8F9FA] border border-[#E8EAED]">
+                  Food: {order.cargo.food_rations ?? 0}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[#F8F9FA] border border-[#E8EAED]">
+                  Gen: {order.cargo.portable_generators ?? 0}
+                </span>
+              </div>
+            )}
+
             <div className="text-[11px] text-[#3C4043] leading-relaxed">{order.rationale}</div>
 
             {order.alternatives_rejected?.length > 0 && (

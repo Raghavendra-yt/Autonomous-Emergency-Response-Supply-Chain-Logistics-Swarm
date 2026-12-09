@@ -335,7 +335,7 @@ async def stream_events(request: Request, once: bool = False) -> StreamingRespon
 
 
 @router.post("/swarm/dispatch", response_model=SwarmCycleResponse)
-def run_swarm_dispatch(
+async def run_swarm_dispatch(
     request: Request,
     payload: DispatchRequest | None = None,
 ) -> SwarmCycleResponse:
@@ -346,7 +346,7 @@ def run_swarm_dispatch(
     monitor = _get_monitor(request)
     broadcaster = _get_broadcaster(request)
 
-    result = orchestrator.run_swarm_cycle(
+    result = await orchestrator.run_swarm_cycle_async(
         trigger_reason=req.trigger_reason,
         force_fallback=req.force_fallback,
     )
@@ -364,7 +364,7 @@ def run_swarm_dispatch(
     response_model=DisruptionResponse,
     dependencies=[Depends(_require_admin_key)],
 )
-def simulate_disruption(
+async def simulate_disruption(
     request: Request,
     payload: DisruptionRequest,
 ) -> DisruptionResponse:
@@ -377,7 +377,7 @@ def simulate_disruption(
 
     disruption_event = engine.trigger_disruption(payload.disruption_type)
     if payload.trigger_swarm:
-        swarm_result = orchestrator.run_swarm_cycle(
+        swarm_result = await orchestrator.run_swarm_cycle_async(
             trigger_reason=f"Emergency Disruption: {payload.disruption_type.value}",
             force_fallback=payload.force_fallback,
         )

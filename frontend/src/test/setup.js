@@ -6,7 +6,8 @@ import React from 'react'
 vi.mock('react-leaflet', () => ({
   MapContainer: ({ children }) =>
     React.createElement('div', { 'data-testid': 'leaflet-map' }, children),
-  TileLayer: () => React.createElement('div', { 'data-testid': 'tile-layer' }),
+  TileLayer: ({ url }) =>
+    React.createElement('div', { 'data-testid': 'tile-layer', 'data-url': url }),
   Polyline: ({ children }) =>
     React.createElement('div', { 'data-testid': 'map-polyline' }, children),
   Marker: ({ children, eventHandlers }) =>

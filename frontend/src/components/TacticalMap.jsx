@@ -12,8 +12,19 @@ import {
 
 const HYDERABAD_CENTER = [17.405, 78.53]
 
+const OFFLINE_GRID_TILE =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">' +
+      '<rect width="256" height="256" fill="#F1F3F4"/>' +
+      '<path d="M 256 0 L 0 0 0 256" fill="none" stroke="#DADCE0" stroke-width="1"/>' +
+      '<path d="M 128 0 L 128 256 M 0 128 L 256 128" fill="none" stroke="#E8EAED" stroke-width="1" stroke-dasharray="4 4"/>' +
+      '</svg>'
+  )
+
 export function TacticalMap({ snapshot, monitorStatus, sseConnected, onStepTick }) {
   const [selected, setSelected] = useState(null)
+  const [tileErrors, setTileErrors] = useState(0)
 
   const selectedEntity = useMemo(() => {
     if (!selected || !snapshot) return null
@@ -111,8 +122,13 @@ export function TacticalMap({ snapshot, monitorStatus, sseConnected, onStepTick 
             scrollWheelZoom={true}
           >
             <TileLayer
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-              url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+              url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+              errorTileUrl={OFFLINE_GRID_TILE}
+              eventHandlers={{
+                tileerror: () => setTileErrors((count) => Math.min(99, count + 1)),
+                tileload: () => setTileErrors(0),
+              }}
             />
 
             {edges.map((edge) => {
@@ -262,7 +278,18 @@ export function TacticalMap({ snapshot, monitorStatus, sseConnected, onStepTick 
           aria-label="Map tactical legend"
           className="absolute top-3 right-3 z-[400] max-w-[175px] sm:max-w-none bg-white/95 backdrop-blur-xs border border-[#DADCE0] rounded-lg px-3 py-2 text-[10px] sm:text-[11px] text-[#3C4043] shadow-sm space-y-1.5"
         >
-          <div className="font-semibold text-[#202124] mb-1">Tactical Legend</div>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="font-semibold text-[#202124]">Tactical Legend</span>
+            {tileErrors > 0 && (
+              <span
+                className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#FEF7E0] text-[#8C4B00] border border-[#FEEFC3]"
+                role="status"
+                aria-label="Offline map grid fallback active"
+              >
+                Grid Fallback
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <span className="w-4 h-1 bg-[#1E8E3E] rounded-full inline-block" aria-hidden="true" />
             <span>Safe Route (Risk &le; 7)</span>

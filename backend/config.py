@@ -21,6 +21,18 @@ _PLACEHOLDER_KEYS = {
     "null",
 }
 
+_MODEL_ALIAS_MAP = {
+    "gemini-3.5-flash": "gemini-2.5-flash",
+    "gemini-3.5-flash-lite": "gemini-2.5-flash-lite",
+    "gemini-4-hydrogen": "gemini-2.5-pro",
+}
+
+
+def normalize_gemini_model(raw: str, default: str) -> str:
+    """Normalize configured Gemini model identifiers onto verified Gemini 2.x names."""
+    cleaned = raw.strip() or default
+    return _MODEL_ALIAS_MAP.get(cleaned.lower(), cleaned)
+
 
 class Settings(BaseModel):
     """Application settings loaded from environment variables."""
@@ -63,13 +75,21 @@ def get_settings() -> Settings:
     )
     origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
     raw_fallbacks = os.getenv("GEMINI_FALLBACK_MODELS", "")
-    fallback_models = [m.strip() for m in raw_fallbacks.split(",") if m.strip()]
+    fallback_models = list(
+        dict.fromkeys(
+            normalize_gemini_model(m, "gemini-2.5-flash-lite")
+            for m in raw_fallbacks.split(",")
+            if m.strip()
+        )
+    )
     return Settings(
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-        gemini_flash_model=os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash").strip()
-        or "gemini-2.5-flash",
-        gemini_pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro").strip()
-        or "gemini-2.5-pro",
+        gemini_flash_model=normalize_gemini_model(
+            os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash"), "gemini-2.5-flash"
+        ),
+        gemini_pro_model=normalize_gemini_model(
+            os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro"), "gemini-2.5-pro"
+        ),
         gemini_fallback_models=fallback_models,
         gemini_timeout_seconds=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "25.0")),
         swarm_cache_ttl_seconds=float(os.getenv("SWARM_CACHE_TTL_SECONDS", "10.0")),

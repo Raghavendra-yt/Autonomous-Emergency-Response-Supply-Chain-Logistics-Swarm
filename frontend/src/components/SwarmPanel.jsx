@@ -19,7 +19,10 @@ export function SwarmPanel({
   const [activeTab, setActiveTab] = useState('reasoning')
   const [expandedStep, setExpandedStep] = useState(5)
 
-  const dispatches = snapshot?.dispatches || []
+  const dispatches = useMemo(
+    () => snapshot?.dispatches ?? lastSwarm?.dispatches ?? [],
+    [snapshot?.dispatches, lastSwarm?.dispatches]
+  )
   const procurementOrders = snapshot?.procurement_orders || []
   const pendingApproval = useMemo(
     () => dispatches.filter((d) => d.approval_status === 'REQUIRES_HUMAN_APPROVAL'),

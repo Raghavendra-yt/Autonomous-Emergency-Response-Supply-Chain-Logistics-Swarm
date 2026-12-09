@@ -550,7 +550,10 @@ def test_gemini_runner_timeout_retries_malformed_json_and_schema_failures() -> N
         gemini_timeout_seconds=12.5,
     )
     runner = GeminiAgentRunner(
-        settings=settings, retry_backoff_base_seconds=0.01, max_retries=2
+        settings=settings,
+        retry_backoff_base_seconds=0.01,
+        max_retries=2,
+        rate_limit_cooldown_seconds=0.0,
     )
     assert runner._client is not None
 
@@ -708,13 +711,13 @@ def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
         # Clean baseline tick -> 0 triggers
         res_clean = await monitor.run_tick()
         assert res_clean is None
-        assert spy_orch.run_swarm_cycle.call_count == 0
+        assert spy_orch.run_swarm_cycle_async.call_count == 0
 
         # Mutate: BRIDGE_COLLAPSE directly in engine
         engine.trigger_disruption(DisruptionType.BRIDGE_COLLAPSE)
         res_bridge = await monitor.run_tick()
         assert res_bridge is not None
-        assert spy_orch.run_swarm_cycle.call_count == 1
+        assert spy_orch.run_swarm_cycle_async.call_count == 1
         assert "Auto-Monitor:" in res_bridge.trigger_reason
         assert "hazard" in res_bridge.trigger_reason.lower()
 
@@ -722,7 +725,7 @@ def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
         engine.weather.severity_score = 9
         res_cooldown = await monitor.run_tick()
         assert res_cooldown is None
-        assert spy_orch.run_swarm_cycle.call_count == 1
+        assert spy_orch.run_swarm_cycle_async.call_count == 1
 
         # 2. Weather severity shift >= 2
         engine.reset()
@@ -1363,6 +1366,118 @@ def test_rate_limiter_bounded_memory_and_orchestrator_cache_eviction() -> None:
     for idx in range(75):
         orch._store_cached_cycle(f"hash-{idx}", sample)
     assert len(orch._response_cache) <= 64
+
+
+def test_gemini_model_standardization_cooldown_and_asyncio_gather() -> None:
+    """Verify Gemini 2.5 defaults, 429 fast quota cooldown, and asyncio.gather Stage-1 execution."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from backend.agents.gemini_runner import GeminiAgentRunner
+    from backend.config import Settings, normalize_gemini_model
+
+    assert normalize_gemini_model("gemini-3.5-flash", "gemini-2.5-flash") == "gemini-2.5-flash"
+    assert normalize_gemini_model("gemini-4-hydrogen", "gemini-2.5-pro") == "gemini-2.5-pro"
+    assert normalize_gemini_model("gemini-2.5-flash-lite", "gemini-2.5-flash") == "gemini-2.5-flash-lite"
+
+    settings = Settings(gemini_api_key="test-key-123")
+    assert settings.gemini_flash_model == "gemini-2.5-flash"
+    assert settings.gemini_pro_model == "gemini-2.5-pro"
+
+    runner = GeminiAgentRunner(settings=settings, retry_backoff_base_seconds=0.0)
+    assert runner.max_retries == 1
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+    runner._client = mock_client
+
+    def make_fallback() -> SentinelOutput:
+        return SentinelOutput(
+            hazard_zones=[],
+            weather_severity_score=3,
+            blocked_edge_ids=[],
+            flooded_edge_ids=[],
+            advisory_summary="Fast cooldown fallback.",
+        )
+
+    # First 429 exhausts 1 retry (2 calls total) and arms cooldown
+    first = runner.run_structured_agent_detailed(
+        model_name="gemini-2.5-flash",
+        system_instruction="Test",
+        user_prompt="Check",
+        tools=[],
+        output_schema=SentinelOutput,
+        fallback_fn=make_fallback,
+    )
+    assert first.execution_mode == "fallback"
+    assert mock_client.models.generate_content.call_count == 2
+
+    # Second call during cooldown fast-fails immediately with 0 extra network calls
+    mock_client.models.generate_content.reset_mock()
+    second = runner.run_structured_agent_detailed(
+        model_name="gemini-2.5-pro",
+        system_instruction="Test",
+        user_prompt="Synthesize",
+        tools=[],
+        output_schema=SentinelOutput,
+        fallback_fn=make_fallback,
+    )
+    assert second.execution_mode == "fallback"
+    assert second.fallback_reason is not None and "cooldown" in second.fallback_reason.lower()
+    assert mock_client.models.generate_content.call_count == 0
+
+    # Verify asyncio.gather orchestrator pipeline
+    engine = SimulationEngine()
+    orch = SwarmOrchestrator(
+        engine=engine,
+        settings=Settings(gemini_api_key="", auto_monitor_enabled=False),
+    )
+    async_res = asyncio.run(
+        orch.run_swarm_cycle_async(trigger_reason="Async Gather Test", force_fallback=True, use_cache=False)
+    )
+    assert len(async_res.agent_traces) == 5
+    assert async_res.dispatches
+    blocked = {e.id for e in async_res.snapshot.edges if e.status == RoadStatus.BLOCKED}
+    for d in async_res.dispatches:
+        assert not (set(d.primary_route.edge_ids) & blocked)
+
+
+def test_kpi_utilization_accuracy_and_dispatch_sync_lifecycle() -> None:
+    """Verify Fleet Utilization reflects active/en-route vehicles only (0% when delivered) and syncs with /api/swarm/dispatch."""
+    from backend.config import Settings
+
+    engine = SimulationEngine()
+    baseline_kpis = engine.compute_kpis()
+    assert baseline_kpis.active_relief_orders == 2
+    assert baseline_kpis.fleet_utilization_pct == 33.3
+    assert baseline_kpis.swarm_decision_latency_ms == 0
+
+    # Deliver active baseline missions completely -> utilization drops cleanly to 0%
+    for _ in range(6):
+        engine.advance_fleet_tick(step_pct=25.0)
+    delivered_kpis = engine.compute_kpis()
+    assert delivered_kpis.active_relief_orders == 0
+    assert delivered_kpis.avg_delivery_eta_min == 0.0
+    assert delivered_kpis.fleet_utilization_pct == 0.0
+
+    # Run dispatch API -> active relief orders, ETA, utilization, and latency all update cleanly
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        )
+    )
+    client = TestClient(app)
+    res = client.post("/api/swarm/dispatch", json={"trigger_reason": "KPI Sync Test"})
+    assert res.status_code == 200
+    body = res.json()
+    kpis = body["snapshot"]["kpis"]
+    assert kpis["active_relief_orders"] == len(body["snapshot"]["dispatches"])
+    assert kpis["active_relief_orders"] >= 2
+    assert kpis["avg_delivery_eta_min"] > 0.0
+    assert 0.0 < kpis["fleet_utilization_pct"] <= 100.0
+    assert kpis["swarm_decision_latency_ms"] >= 1
+    for depot in body["snapshot"]["depots"]:
+        assert all(v >= 0 for v in depot["inventory"].values())
+
 
 
 

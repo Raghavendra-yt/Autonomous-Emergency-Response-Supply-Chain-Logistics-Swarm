@@ -221,8 +221,7 @@ class AutonomousMonitor:
                 elapsed = time.monotonic() - self._last_swarm_mono
                 if elapsed >= self.cooldown_seconds:
                     reason = f"Auto-Monitor: {'; '.join(triggers[:3])}"
-                    swarm_result = await asyncio.to_thread(
-                        self.orchestrator.run_swarm_cycle,
+                    swarm_result = await self.orchestrator.run_swarm_cycle_async(
                         trigger_reason=reason,
                         use_cache=False,
                     )

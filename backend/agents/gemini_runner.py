@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -45,7 +46,9 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 
 
 def _is_unsupported_combined_tools_error(exc: Exception) -> bool:
-    """Return True when the API rejects tools + response_schema in one request."""
+    """Return True when single-call tools+schema fails and should fall back to 2-phase mode."""
+    if isinstance(exc, (ValidationError, ValueError)):
+        return True
     msg = str(exc).upper()
     return "400" in msg or "INVALID_ARGUMENT" in msg or "UNSUPPORTED" in msg
 
@@ -74,12 +77,16 @@ class GeminiAgentRunner:
     def __init__(
         self,
         settings: Settings | None = None,
-        retry_backoff_base_seconds: float = 0.35,
-        max_retries: int = 2,
+        retry_backoff_base_seconds: float = 0.12,
+        max_retries: int = 1,
+        rate_limit_cooldown_seconds: float = 15.0,
     ) -> None:
         self.settings = settings or get_settings()
         self.retry_backoff_base_seconds = retry_backoff_base_seconds
         self.max_retries = max_retries
+        self.rate_limit_cooldown_seconds = max(0.0, float(rate_limit_cooldown_seconds))
+        self._cooldown_lock = threading.Lock()
+        self._quota_cooldown_until: float = 0.0
         self._client: genai.Client | None = None
         if self.settings.gemini_enabled:
             timeout_ms = max(1000, int(self.settings.gemini_timeout_seconds * 1000))
@@ -87,6 +94,40 @@ class GeminiAgentRunner:
                 api_key=self.settings.gemini_api_key,
                 http_options=types.HttpOptions(timeout=timeout_ms),
             )
+
+    def _in_quota_cooldown(self) -> bool:
+        if self.rate_limit_cooldown_seconds <= 0:
+            return False
+        with self._cooldown_lock:
+            return time.monotonic() < self._quota_cooldown_until
+
+    def _activate_quota_cooldown(self) -> None:
+        if self.rate_limit_cooldown_seconds <= 0:
+            return
+        with self._cooldown_lock:
+            self._quota_cooldown_until = time.monotonic() + self.rate_limit_cooldown_seconds
+
+    def reset_quota_cooldown(self) -> None:
+        """Clear any active 429 fast-fallback cooldown window."""
+        with self._cooldown_lock:
+            self._quota_cooldown_until = 0.0
+
+    @staticmethod
+    def _build_fallback_result(
+        fallback_fn: Callable[[], T],
+        model_used: str,
+        reason: str,
+        start_ns: int,
+    ) -> AgentRunResult[T]:
+        result = fallback_fn()
+        latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+        return AgentRunResult(
+            output=result,
+            execution_mode="fallback",
+            latency_ms=latency_ms,
+            model_used=model_used,
+            fallback_reason=reason,
+        )
 
     def _candidate_models(self, primary_model: str) -> list[str]:
         """Build candidate models purely from env-configured primary and fallback lists."""
@@ -186,6 +227,53 @@ class GeminiAgentRunner:
         )
         return self._parse_structured_response(structured_resp, output_schema)
 
+    def _attempt_candidate_models(
+        self,
+        *,
+        model_name: str,
+        system_instruction: str,
+        user_prompt: str,
+        tools: list[Callable[..., Any]],
+        output_schema: type[T],
+        start_ns: int,
+    ) -> tuple[AgentRunResult[T] | None, Exception | None]:
+        last_exc: Exception | None = None
+        for candidate_model in self._candidate_models(model_name):
+            for attempt in range(self.max_retries + 1):
+                try:
+                    validated = self._invoke_model_once(
+                        candidate_model=candidate_model,
+                        system_instruction=system_instruction,
+                        user_prompt=user_prompt,
+                        tools=tools,
+                        output_schema=output_schema,
+                    )
+                    latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+                    return (
+                        AgentRunResult(
+                            output=validated,
+                            execution_mode="gemini",
+                            latency_ms=latency_ms,
+                            model_used=candidate_model,
+                            fallback_reason=None,
+                        ),
+                        None,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    if _is_transient_rate_or_capacity_error(exc) and attempt < self.max_retries:
+                        if self.retry_backoff_base_seconds > 0:
+                            time.sleep(self.retry_backoff_base_seconds * (2**attempt))
+                        continue
+                    break
+
+            if last_exc is not None and not (
+                _is_model_unavailable_error(last_exc)
+                or _is_transient_rate_or_capacity_error(last_exc)
+            ):
+                break
+        return None, last_exc
+
     def run_structured_agent_detailed(
         self,
         *,
@@ -201,80 +289,42 @@ class GeminiAgentRunner:
         start_ns = time.perf_counter_ns()
 
         if force_fallback:
-            result = fallback_fn()
-            latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-            return AgentRunResult(
-                output=result,
-                execution_mode="fallback",
-                latency_ms=latency_ms,
-                model_used=model_name,
-                fallback_reason="Deterministic mode requested",
+            return self._build_fallback_result(
+                fallback_fn, model_name, "Deterministic mode requested", start_ns
             )
-
         if self._client is None:
-            result = fallback_fn()
-            latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-            return AgentRunResult(
-                output=result,
-                execution_mode="fallback",
-                latency_ms=latency_ms,
-                model_used=model_name,
-                fallback_reason="GEMINI_API_KEY not configured",
+            return self._build_fallback_result(
+                fallback_fn, model_name, "GEMINI_API_KEY not configured", start_ns
+            )
+        if self._in_quota_cooldown():
+            return self._build_fallback_result(
+                fallback_fn,
+                model_name,
+                "Gemini 429 quota cooldown active; deterministic fallback active",
+                start_ns,
             )
 
-        last_exc: Exception | None = None
-        for candidate_model in self._candidate_models(model_name):
-            for attempt in range(self.max_retries + 1):
-                try:
-                    validated = self._invoke_model_once(
-                        candidate_model=candidate_model,
-                        system_instruction=system_instruction,
-                        user_prompt=user_prompt,
-                        tools=tools,
-                        output_schema=output_schema,
-                    )
-                    latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-                    return AgentRunResult(
-                        output=validated,
-                        execution_mode="gemini",
-                        latency_ms=latency_ms,
-                        model_used=candidate_model,
-                        fallback_reason=None,
-                    )
-                except Exception as exc:
-                    last_exc = exc
-                    if _is_transient_rate_or_capacity_error(exc) and attempt < self.max_retries:
-                        delay = self.retry_backoff_base_seconds * (2**attempt)
-                        if delay > 0:
-                            time.sleep(delay)
-                        continue
-                    if _is_model_unavailable_error(exc) or _is_transient_rate_or_capacity_error(exc):
-                        break
-                    # Non-retryable (timeout, malformed JSON, schema validation error, auth)
-                    break
-
-            if last_exc is not None and not (
-                _is_model_unavailable_error(last_exc)
-                or _is_transient_rate_or_capacity_error(last_exc)
-            ):
-                break
+        success_result, last_exc = self._attempt_candidate_models(
+            model_name=model_name,
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            tools=tools,
+            output_schema=output_schema,
+            start_ns=start_ns,
+        )
+        if success_result is not None:
+            return success_result
 
         reason = _classify_fallback_reason(last_exc)
+        if "429" in reason:
+            self._activate_quota_cooldown()
         logger.warning(
             "Gemini execution fell back to deterministic solver for %s (%s): %s",
             output_schema.__name__,
             model_name,
             reason,
         )
-        result = fallback_fn()
-        latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-        return AgentRunResult(
-            output=result,
-            execution_mode="fallback",
-            latency_ms=latency_ms,
-            model_used=model_name,
-            fallback_reason=reason,
-        )
+        return self._build_fallback_result(fallback_fn, model_name, reason, start_ns)
 
     def run_structured_agent(
         self,
