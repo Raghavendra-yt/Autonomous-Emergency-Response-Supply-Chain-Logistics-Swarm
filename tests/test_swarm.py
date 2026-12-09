@@ -870,6 +870,91 @@ def test_weather_provider_live_cache_fallback_and_disruption_override() -> None:
     assert health_res.json()["weather_source"] == "SIMULATED"
 
 
+def test_suppliers_procurement_and_autonomous_replenishment_cycle() -> None:
+    """Surge scenario produces procurement orders, keeps supplier/depot stock >=0, and reduces unmet demand after receipt."""
+    import asyncio
+
+    from backend.config import Settings
+    from backend.engine.models import ProcurementStatus
+    from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="",
+            auto_monitor_enabled=True,
+            weather_source="simulated",
+            rate_limit_per_minute=20,
+        )
+    )
+    client = TestClient(app)
+
+    # 1. Verify /api/suppliers returns 4 regional Telangana suppliers
+    sup_res = client.get("/api/suppliers")
+    assert sup_res.status_code == 200
+    suppliers = sup_res.json()
+    assert len(suppliers) >= 4
+
+    # 2. Trigger CAMP_SURGE_AND_STOCKOUT -> exhausts depots and produces procurement orders
+    surge_res = client.post(
+        "/api/simulate/disruption",
+        json={"disruption_type": "CAMP_SURGE_AND_STOCKOUT", "force_fallback": True},
+    )
+    assert surge_res.status_code == 200
+    proc_res = client.get("/api/procurement")
+    assert proc_res.status_code == 200
+    proc_orders = proc_res.json()
+    assert len(proc_orders) >= 1
+    assert any(
+        p["status"] in (ProcurementStatus.PLACED.value, ProcurementStatus.IN_TRANSIT.value)
+        for p in proc_orders
+    )
+
+    # Verify non-negative supplier & depot stock
+    snap_after_surge = surge_res.json()["snapshot"]
+    for s in snap_after_surge["suppliers"]:
+        assert all(qty >= 0 for qty in s["catalogue"].values())
+    for d in snap_after_surge["depots"]:
+        assert all(qty >= 0 for qty in d["inventory"].values())
+
+    # Record total unmet camp trauma_kits demand right after surge dispatch
+    def _total_unmet(snapshot_dict: dict) -> int:
+        total = 0
+        for c in snapshot_dict["camps"]:
+            for k, req in c["demands"].items():
+                total += max(0, req - c["fulfilled"][k])
+        return total
+
+    unmet_before_receipt = _total_unmet(snap_after_surge)
+    assert unmet_before_receipt > 0
+
+    # 3. Advance simulation ticks so trucks deliver & procurement orders are RECEIVED
+    engine: SimulationEngine = app.state.engine
+    orch: SwarmOrchestrator = app.state.orchestrator
+    monitor = AutonomousMonitor(
+        engine=engine,
+        orchestrator=orch,
+        broadcaster=EventBroadcaster(),
+        enabled=True,
+        interval_seconds=10.0,
+        cooldown_seconds=0.0,
+    )
+    monitor.capture_baseline(reset_cooldown=True)
+
+    # Complete active truck deliveries and receive procurement stock
+    for _ in range(4):
+        engine.advance_fleet_tick(step_pct=35.0)
+    received = [
+        p for p in engine.get_snapshot().procurement_orders if p.status == ProcurementStatus.RECEIVED
+    ]
+    assert len(received) >= 1
+
+    # 4. Next monitor tick detects replenished stock + unmet demand and auto-dispatches it
+    asyncio.run(monitor.run_tick())
+    unmet_after_receipt = _total_unmet(engine.get_snapshot().model_dump())
+    assert unmet_after_receipt < unmet_before_receipt
+
+
+
 
 
 

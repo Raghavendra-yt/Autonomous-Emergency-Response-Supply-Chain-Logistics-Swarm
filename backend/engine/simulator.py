@@ -13,11 +13,14 @@ from backend.engine.models import (
     DispatchOrder,
     DisruptionType,
     KpiMetrics,
+    ProcurementOrder,
+    ProcurementStatus,
     ReliefCamp,
     RoadEdge,
     RoadNode,
     RoadStatus,
     RouteOption,
+    Supplier,
     SupplyBundle,
     Vehicle,
     VehicleStatus,
@@ -29,6 +32,7 @@ from backend.engine.seed_data import (
     build_seed_depots,
     build_seed_edges,
     build_seed_nodes,
+    build_seed_suppliers,
     build_seed_vehicles,
     build_seed_weather,
 )
@@ -61,9 +65,11 @@ class SimulationEngine:
         self.nodes: list[RoadNode] = []
         self.edges: list[RoadEdge] = []
         self.depots: list[Depot] = []
+        self.suppliers: list[Supplier] = []
         self.camps: list[ReliefCamp] = []
         self.vehicles: list[Vehicle] = []
         self.dispatches: list[DispatchOrder] = []
+        self.procurement_orders: list[ProcurementOrder] = []
         self.weather: WeatherTelemetry = build_seed_weather()
         self.active_disruption: str | None = None
         self.last_swarm_latency_ms: int = 0
@@ -71,13 +77,15 @@ class SimulationEngine:
         self.reset()
 
     def reset(self) -> WorldSnapshot:
-        """Reset all depots, fleet vehicles, camps, and roads to baseline state."""
+        """Reset all depots, suppliers, fleet vehicles, camps, and roads to baseline state."""
         with self._lock:
             self.nodes = build_seed_nodes()
             self.edges = build_seed_edges(self.nodes)
             self.depots = build_seed_depots()
+            self.suppliers = build_seed_suppliers()
             self.camps = build_seed_camps()
             self.vehicles, self.dispatches = build_seed_vehicles(self.nodes)
+            self.procurement_orders = []
             self.weather = build_seed_weather()
             self.active_disruption = None
             self.last_swarm_latency_ms = 0
@@ -121,6 +129,18 @@ class SimulationEngine:
             if v.id == vehicle_id:
                 return v
         return None
+
+    def _get_supplier_mut(self, supplier_id: str) -> Supplier | None:
+        for s in self.suppliers:
+            if s.id == supplier_id:
+                return s
+        return None
+
+    def get_supplier(self, supplier_id: str) -> Supplier | None:
+        """Return a thread-safe deep copy of a regional supplier."""
+        with self._lock:
+            sup = self._get_supplier_mut(supplier_id)
+            return sup.model_copy(deep=True) if sup is not None else None
 
     def get_depot(self, depot_id: str) -> Depot | None:
         """Return a thread-safe deep copy of the depot."""
@@ -224,18 +244,18 @@ class SimulationEngine:
                 for camp in self.camps:
                     if camp.id == "CAMP-MUSI":
                         camp.severity = CampSeverity.CRITICAL
-                        camp.demands.trauma_kits += 260
-                        camp.demands.water_liters += 2200
-                        camp.demands.food_rations += 1400
-                        camp.demands.portable_generators += 8
+                        camp.demands.trauma_kits += 700
+                        camp.demands.water_liters += 7500
+                        camp.demands.food_rations += 4200
+                        camp.demands.portable_generators += 24
                         camp.notes = "SURGE ALERT: Mass casualty inflow; trauma kit & water surge."
                         affected_camps.append(camp.id)
                     elif camp.id == "CAMP-NAG":
                         camp.severity = CampSeverity.CRITICAL
-                        camp.demands.trauma_kits += 240
-                        camp.demands.water_liters += 1800
-                        camp.demands.food_rations += 1100
-                        camp.demands.portable_generators += 6
+                        camp.demands.trauma_kits += 650
+                        camp.demands.water_liters += 6800
+                        camp.demands.food_rations += 3800
+                        camp.demands.portable_generators += 20
                         camp.notes = "SURGE ALERT: Secondary evacuation wave; split fulfillment required."
                         affected_camps.append(camp.id)
 
@@ -621,8 +641,68 @@ class SimulationEngine:
                 return order.model_copy(deep=True)
             return None
 
+    def place_procurement_orders(
+        self,
+        orders: list[ProcurementOrder],
+    ) -> list[ProcurementOrder]:
+        """Reserve supplier stock and register procurement orders without negative inventory."""
+        with self._lock:
+            placed: list[ProcurementOrder] = []
+            for order in orders:
+                sup = self._get_supplier_mut(order.supplier_id)
+                if sup is None:
+                    continue
+
+                capped = SupplyBundle(
+                    water_liters=min(order.items.water_liters, sup.catalogue.water_liters),
+                    trauma_kits=min(order.items.trauma_kits, sup.catalogue.trauma_kits),
+                    food_rations=min(order.items.food_rations, sup.catalogue.food_rations),
+                    portable_generators=min(
+                        order.items.portable_generators, sup.catalogue.portable_generators
+                    ),
+                )
+                if capped.is_empty():
+                    continue
+
+                sup.catalogue.water_liters = max(0, sup.catalogue.water_liters - capped.water_liters)
+                sup.catalogue.trauma_kits = max(0, sup.catalogue.trauma_kits - capped.trauma_kits)
+                sup.catalogue.food_rations = max(0, sup.catalogue.food_rations - capped.food_rations)
+                sup.catalogue.portable_generators = max(
+                    0, sup.catalogue.portable_generators - capped.portable_generators
+                )
+
+                order.items = capped
+                order.quantity = capped.total_units()
+                order.status = ProcurementStatus.PLACED
+                order.progress_pct = 0.0
+                self.procurement_orders.insert(0, order)
+                placed.append(order)
+
+            if placed:
+                self._append_log(
+                    f"Placed {len(placed)} supplier procurement order(s) to replenish emergency shortfalls."
+                )
+            return [p.model_copy(deep=True) for p in placed]
+
+    def _credit_procurement_receipt(self, order: ProcurementOrder) -> None:
+        """Credit received procurement items to destination depot or camp."""
+        if order.destination_type == "DEPOT":
+            depot = self._get_depot_mut(order.destination_id)
+            if depot is not None:
+                depot.inventory.water_liters += order.items.water_liters
+                depot.inventory.trauma_kits += order.items.trauma_kits
+                depot.inventory.food_rations += order.items.food_rations
+                depot.inventory.portable_generators += order.items.portable_generators
+        else:
+            camp = self._get_camp_mut(order.destination_id)
+            if camp is not None:
+                camp.fulfilled.water_liters += order.items.water_liters
+                camp.fulfilled.trauma_kits += order.items.trauma_kits
+                camp.fulfilled.food_rations += order.items.food_rations
+                camp.fulfilled.portable_generators += order.items.portable_generators
+
     def advance_fleet_tick(self, step_pct: float = 12.0) -> WorldSnapshot:
-        """Advance EN_ROUTE vehicles smoothly along their assigned polylines."""
+        """Advance EN_ROUTE vehicles and active procurement orders along their timelines."""
         with self._lock:
             for vehicle in self.vehicles:
                 if vehicle.status != VehicleStatus.EN_ROUTE or not vehicle.route_coordinates:
@@ -648,6 +728,28 @@ class SimulationEngine:
                     self._append_log(
                         f"{vehicle.id} completed relief delivery to {vehicle.assigned_camp_id}."
                     )
+
+            # Advance active procurement orders smoothly and replenish destination depots on arrival
+            proc_step = max(25.0, step_pct * 2.0)
+            for p_order in self.procurement_orders:
+                if p_order.status in (ProcurementStatus.RECEIVED, ProcurementStatus.CANCELLED):
+                    continue
+                p_order.progress_pct = min(100.0, p_order.progress_pct + proc_step)
+                if p_order.progress_pct >= 100.0:
+                    p_order.status = ProcurementStatus.RECEIVED
+                    p_order.eta_minutes = 0.0
+                    self._credit_procurement_receipt(p_order)
+                    self._append_log(
+                        f"Procurement {p_order.order_id} RECEIVED from {p_order.supplier_name} at "
+                        f"{p_order.destination_name} (+{p_order.quantity} units)."
+                    )
+                else:
+                    p_order.status = ProcurementStatus.IN_TRANSIT
+                    p_order.eta_minutes = round(
+                        max(0.0, p_order.eta_minutes * ((100.0 - p_order.progress_pct) / 100.0)),
+                        1,
+                    )
+
             return self.get_snapshot()
 
     def compute_kpis(self) -> KpiMetrics:
@@ -708,11 +810,13 @@ class SimulationEngine:
                 active_disruption=self.active_disruption,
                 weather=self.weather.model_copy(),
                 depots=[d.model_copy(deep=True) for d in self.depots],
+                suppliers=[s.model_copy(deep=True) for s in self.suppliers],
                 vehicles=[v.model_copy(deep=True) for v in self.vehicles],
                 camps=[c.model_copy(deep=True) for c in self.camps],
                 nodes=[n.model_copy(deep=True) for n in self.nodes],
                 edges=[e.model_copy(deep=True) for e in self.edges],
                 dispatches=[d.model_copy(deep=True) for d in self.dispatches],
+                procurement_orders=[p.model_copy(deep=True) for p in self.procurement_orders],
                 kpis=self.compute_kpis(),
                 event_log=list(self.event_log),
             )

@@ -25,6 +25,7 @@ from backend.agents.schemas import (
     CoordinatorOutput,
     FleetOutput,
     InventoryOutput,
+    ProcurementPlanItem,
     RoutingOutput,
     SentinelOutput,
     SwarmCycleResponse,
@@ -34,6 +35,8 @@ from backend.config import Settings, get_settings
 from backend.engine.models import (
     DispatchApprovalStatus,
     DispatchOrder,
+    ProcurementOrder,
+    ProcurementStatus,
     RoadStatus,
     RouteOption,
     SupplyBundle,
@@ -73,6 +76,9 @@ class SwarmOrchestrator:
             "depots": [
                 (d.id, d.inventory.as_dict(), d.reserved.as_dict()) for d in snap.depots
             ],
+            "suppliers": [
+                (s.id, s.catalogue.as_dict()) for s in snap.suppliers
+            ],
             "camps": [
                 (c.id, c.severity.value, c.demands.as_dict(), c.fulfilled.as_dict())
                 for c in snap.camps
@@ -84,6 +90,9 @@ class SwarmOrchestrator:
             "edges": [(e.id, e.status.value) for e in snap.edges],
             "pending_dispatches": [
                 (d.dispatch_id, d.approval_status.value) for d in snap.dispatches
+            ],
+            "procurement": [
+                (p.order_id, p.status.value) for p in snap.procurement_orders
             ],
         }
         encoded = json.dumps(fingerprint, sort_keys=True).encode("utf-8")
@@ -141,14 +150,87 @@ class SwarmOrchestrator:
         if not clean_allocations:
             return solve_inventory_fallback(self.engine)
 
+        # Sanitize any LLM-proposed procurement orders against live supplier stock
+        sup_stock = {s.id: s.catalogue.as_dict() for s in snap.suppliers}
+        sup_names = {s.id: s.name for s in snap.suppliers}
+        valid_dests = {d.id: (d.name, "DEPOT") for d in snap.depots}
+        valid_dests.update({c.id: (c.name, "CAMP") for c in snap.camps})
+
+        clean_procurements: list[ProcurementPlanItem] = []
+        for p in inv.procurement_orders:
+            if p.supplier_id not in sup_stock or p.destination_id not in valid_dests:
+                continue
+            cat = sup_stock[p.supplier_id]
+            w = min(max(0, p.water_liters), cat["water_liters"])
+            t = min(max(0, p.trauma_kits), cat["trauma_kits"])
+            f = min(max(0, p.food_rations), cat["food_rations"])
+            g = min(max(0, p.portable_generators), cat["portable_generators"])
+            if w + t + f + g == 0:
+                continue
+            cat["water_liters"] -= w
+            cat["trauma_kits"] -= t
+            cat["food_rations"] -= f
+            cat["portable_generators"] -= g
+            dest_name, dest_type = valid_dests[p.destination_id]
+            clean_procurements.append(
+                ProcurementPlanItem(
+                    supplier_id=p.supplier_id,
+                    supplier_name=sup_names[p.supplier_id],
+                    destination_id=p.destination_id,
+                    destination_name=dest_name,
+                    destination_type=dest_type,  # type: ignore[arg-type]
+                    water_liters=w,
+                    trauma_kits=t,
+                    food_rations=f,
+                    portable_generators=g,
+                    eta_minutes=max(1.0, p.eta_minutes),
+                    rationale=p.rationale,
+                )
+            )
+
         split_camps = [cid for cid, depots in camp_depots.items() if len(depots) > 1]
         return InventoryOutput(
             allocations=clean_allocations,
             shortfalls=inv.shortfalls,
+            procurement_orders=clean_procurements,
             split_fulfillment_required=len(split_camps) > 0,
             split_camps=split_camps,
             rationale=inv.rationale,
         )
+
+    def _apply_procurement_plans(self, inv_out: InventoryOutput) -> list[ProcurementOrder]:
+        """Materialize and apply inventory agent procurement plans in the SimulationEngine."""
+        if not inv_out.procurement_orders:
+            return []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        orders: list[ProcurementOrder] = []
+        for idx, plan in enumerate(inv_out.procurement_orders, start=1):
+            items = SupplyBundle(
+                water_liters=plan.water_liters,
+                trauma_kits=plan.trauma_kits,
+                food_rations=plan.food_rations,
+                portable_generators=plan.portable_generators,
+            )
+            if items.is_empty():
+                continue
+            orders.append(
+                ProcurementOrder(
+                    order_id=f"PRC-{uuid.uuid4().hex[:6].upper()}-{idx}",
+                    supplier_id=plan.supplier_id,
+                    supplier_name=plan.supplier_name,
+                    destination_id=plan.destination_id,
+                    destination_name=plan.destination_name,
+                    destination_type=plan.destination_type,
+                    items=items,
+                    quantity=items.total_units(),
+                    eta_minutes=plan.eta_minutes,
+                    progress_pct=0.0,
+                    status=ProcurementStatus.PLACED,
+                    rationale=plan.rationale,
+                    created_at=now_iso,
+                )
+            )
+        return self.engine.place_procurement_orders(orders)
 
     def _sanitize_routing_output(
         self,
@@ -431,6 +513,7 @@ class SwarmOrchestrator:
 
         sentinel_out = sentinel_res.output
         inv_out = self._sanitize_inventory_output(inv_res.output)
+        placed_procurements = self._apply_procurement_plans(inv_out)
         fleet_out = fleet_res.output
 
         modes_seen.update((sentinel_res.execution_mode, inv_res.execution_mode, fleet_res.execution_mode))
@@ -489,7 +572,7 @@ class SwarmOrchestrator:
                     else []
                 ),
                 engine_reads=(
-                    ["engine.depots", "engine.camps", "engine.graph"]
+                    ["engine.depots", "engine.camps", "engine.suppliers", "engine.graph"]
                     if inv_res.execution_mode == "fallback"
                     else []
                 ),
@@ -499,6 +582,7 @@ class SwarmOrchestrator:
                     if inv_out.split_fulfillment_required
                     else "Single-Depot Match",
                     f"{len(inv_out.shortfalls)} Shortfalls",
+                    f"{len(placed_procurements)} Procurements",
                 ],
                 rationale=inv_out.rationale,
                 structured_output=inv_out.model_dump(),

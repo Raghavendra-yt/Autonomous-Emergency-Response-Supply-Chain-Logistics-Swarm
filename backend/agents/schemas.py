@@ -54,11 +54,28 @@ class ShortfallItem(BaseModel):
     shortfall_qty: int = Field(ge=0)
 
 
+class ProcurementPlanItem(BaseModel):
+    """Planned procurement replenishment order from a regional supplier."""
+
+    supplier_id: str
+    supplier_name: str
+    destination_id: str
+    destination_name: str
+    destination_type: Literal["DEPOT", "CAMP"] = "DEPOT"
+    water_liters: int = Field(default=0, ge=0)
+    trauma_kits: int = Field(default=0, ge=0)
+    food_rations: int = Field(default=0, ge=0)
+    portable_generators: int = Field(default=0, ge=0)
+    eta_minutes: float = Field(default=15.0, ge=0.0)
+    rationale: str = ""
+
+
 class InventoryOutput(BaseModel):
     """Agent 2 (Inventory & Supplier Matcher) structured output."""
 
     allocations: list[AllocationItem] = Field(default_factory=list)
     shortfalls: list[ShortfallItem] = Field(default_factory=list)
+    procurement_orders: list[ProcurementPlanItem] = Field(default_factory=list)
     split_fulfillment_required: bool = False
     split_camps: list[str] = Field(default_factory=list)
     rationale: str

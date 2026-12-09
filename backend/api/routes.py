@@ -16,7 +16,13 @@ from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
 from backend.api.rate_limiter import SlidingWindowRateLimiter
 from backend.config import Settings, get_settings
-from backend.engine.models import DispatchOrder, DisruptionType, WorldSnapshot
+from backend.engine.models import (
+    DispatchOrder,
+    DisruptionType,
+    ProcurementOrder,
+    Supplier,
+    WorldSnapshot,
+)
 from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
 from backend.engine.simulator import SimulationEngine
 
@@ -161,6 +167,18 @@ def get_world_state(request: Request) -> StateResponse:
         last_swarm=request.app.state.last_swarm,
         monitor=monitor.get_status(),
     )
+
+
+@router.get("/suppliers", response_model=list[Supplier])
+def list_suppliers(request: Request) -> list[Supplier]:
+    """Return all regional Telangana suppliers and live catalogue stock."""
+    return _get_engine(request).get_snapshot().suppliers
+
+
+@router.get("/procurement", response_model=list[ProcurementOrder])
+def list_procurement_orders(request: Request) -> list[ProcurementOrder]:
+    """Return placed, in-transit, and received supplier procurement orders."""
+    return _get_engine(request).get_snapshot().procurement_orders
 
 
 @router.get("/monitor/status")

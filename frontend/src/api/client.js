@@ -66,4 +66,6 @@ export const apiClient = {
       body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     }),
   getEventsStreamUrl: () => `${API_BASE}/api/events/stream`,
+  getSuppliers: () => request('/api/suppliers'),
+  getProcurement: () => request('/api/procurement'),
 };

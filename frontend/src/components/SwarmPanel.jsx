@@ -37,6 +37,7 @@ export function SwarmPanel({
   const [expandedStep, setExpandedStep] = useState(5)
 
   const dispatches = snapshot?.dispatches || []
+  const procurementOrders = snapshot?.procurement_orders || []
   const pendingApproval = dispatches.filter(
     (d) => d.approval_status === 'REQUIRES_HUMAN_APPROVAL'
   )
@@ -469,6 +470,49 @@ export function SwarmPanel({
                 </div>
               ))
             )}
+
+            {/* Procurement Orders Section */}
+            <div className="bg-white border border-[#DADCE0] rounded-xl p-3 space-y-2" aria-label="Procurement Orders">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#202124]">
+                  Procurement Orders ({procurementOrders.length})
+                </h3>
+                <span className="text-[10px] font-mono text-[#7B1FA2]">Supplier Replenishment</span>
+              </div>
+              {procurementOrders.length === 0 ? (
+                <p className="text-[11px] text-[#5F6368]">
+                  No supplier procurement orders active. Shortfalls during demand surges automatically trigger supplier procurement.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {procurementOrders.map((po) => (
+                    <div
+                      key={po.order_id}
+                      className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg p-2.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#202124] truncate">
+                          {po.supplier_name} &rarr; {po.destination_name}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            po.status === 'RECEIVED'
+                              ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
+                              : 'bg-[#F3E5F5] text-[#6A1B9A] border-[#E1BEE7]'
+                          }`}
+                        >
+                          {po.status}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[10px] text-[#5F6368]">
+                        {po.order_id} &bull; Qty: {po.quantity.toLocaleString()} units &bull; ETA: {po.eta_minutes}m
+                      </div>
+                      <p className="text-[11px] text-[#3C4043]">{po.rationale}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

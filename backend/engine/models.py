@@ -154,11 +154,11 @@ class RoadStatus(str, Enum):
 
 
 class RoadNode(BaseModel):
-    """Graph vertex representing a depot, camp, or highway junction."""
+    """Graph vertex representing a depot, camp, supplier, or highway junction."""
 
     id: str
     name: str
-    node_type: Literal["DEPOT", "CAMP", "JUNCTION"]
+    node_type: Literal["DEPOT", "CAMP", "JUNCTION", "SUPPLIER"]
     lat: float
     lng: float
 
@@ -244,6 +244,47 @@ class DispatchOrder(BaseModel):
     created_at: str
 
 
+class Supplier(BaseModel):
+    """Regional Telangana supplier with catalogue stock, lead times, and reliability."""
+
+    id: str
+    name: str
+    region: str
+    lat: float
+    lng: float
+    node_id: str
+    catalogue: SupplyBundle
+    unit_lead_time_min: dict[str, float] = Field(default_factory=dict)
+    reliability: float = Field(ge=0.0, le=1.0)
+
+
+class ProcurementStatus(str, Enum):
+    """Lifecycle status for supplier procurement orders."""
+
+    PLACED = "PLACED"
+    IN_TRANSIT = "IN_TRANSIT"
+    RECEIVED = "RECEIVED"
+    CANCELLED = "CANCELLED"
+
+
+class ProcurementOrder(BaseModel):
+    """Automated procurement replenishment order from supplier to depot or camp."""
+
+    order_id: str
+    supplier_id: str
+    supplier_name: str
+    destination_id: str
+    destination_name: str
+    destination_type: Literal["DEPOT", "CAMP"] = "DEPOT"
+    items: SupplyBundle
+    quantity: int = Field(ge=0)
+    eta_minutes: float = Field(ge=0)
+    progress_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    status: ProcurementStatus = ProcurementStatus.PLACED
+    rationale: str
+    created_at: str
+
+
 class KpiMetrics(BaseModel):
     """Operational KPI summary displayed in the dashboard command strip."""
 
@@ -261,10 +302,12 @@ class WorldSnapshot(BaseModel):
     active_disruption: str | None = None
     weather: WeatherTelemetry
     depots: list[Depot]
+    suppliers: list[Supplier] = Field(default_factory=list)
     vehicles: list[Vehicle]
     camps: list[ReliefCamp]
     nodes: list[RoadNode]
     edges: list[RoadEdge]
     dispatches: list[DispatchOrder]
+    procurement_orders: list[ProcurementOrder] = Field(default_factory=list)
     kpis: KpiMetrics
     event_log: list[str] = Field(default_factory=list)

@@ -84,7 +84,24 @@ class SwarmToolSuite:
                 for c in snap.camps
             ]
 
-        return [get_depot_inventories, get_camp_demands]
+        def get_supplier_catalogues() -> list[dict[str, Any]]:
+            """Retrieve live regional supplier catalogues, lead times, and reliability scores."""
+            trace_log.append("get_supplier_catalogues()")
+            snap = self.engine.get_snapshot()
+            return [
+                {
+                    "supplier_id": s.id,
+                    "name": s.name,
+                    "region": s.region,
+                    "node_id": s.node_id,
+                    "catalogue": s.catalogue.as_dict(),
+                    "unit_lead_time_min": s.unit_lead_time_min,
+                    "reliability": s.reliability,
+                }
+                for s in snap.suppliers
+            ]
+
+        return [get_depot_inventories, get_camp_demands, get_supplier_catalogues]
 
     def build_fleet_tools(self, trace_log: list[str]) -> list[Callable[..., Any]]:
         """Tools for Fleet & Telemetry Tracker Agent."""

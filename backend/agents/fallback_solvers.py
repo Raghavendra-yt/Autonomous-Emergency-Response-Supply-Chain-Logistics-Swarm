@@ -10,6 +10,7 @@ from backend.agents.schemas import (
     FleetOutput,
     HazardZone,
     InventoryOutput,
+    ProcurementPlanItem,
     RoutePlanSummary,
     RoutingOutput,
     SentinelOutput,
@@ -20,8 +21,10 @@ from backend.engine.graph import haversine_km
 from backend.engine.models import (
     CampSeverity,
     DispatchApprovalStatus,
+    ProcurementStatus,
     RoadStatus,
     RouteOption,
+    Supplier,
     SupplyBundle,
     VehicleStatus,
 )
@@ -163,58 +166,65 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
         ranked_depots = sorted(virtual_stock.keys(), key=depot_rank_key)
         original_rem = dict(rem)
 
-        for depot_id in ranked_depots:
-            if sum(rem.values()) == 0:
-                break
-            stock = virtual_stock[depot_id]
-            take = {
-                item: min(rem[item], stock[item])
-                for item in ("water_liters", "trauma_kits", "food_rations", "portable_generators")
-            }
-            if sum(take.values()) == 0:
-                continue
-
-            # Keep single allocation bundle practical for heavy trucks (<= ~5800 kg)
-            bundle = SupplyBundle(**take)
-            if bundle.total_weight_kg() > 5800.0:
-                scale = 5600.0 / bundle.total_weight_kg()
+        # Allocate in practical truckload chunks across reachable depots until met or exhausted
+        made_progress = True
+        while sum(rem.values()) > 0 and made_progress:
+            made_progress = False
+            for depot_id in ranked_depots:
+                if sum(rem.values()) == 0:
+                    break
+                stock = virtual_stock[depot_id]
                 take = {
-                    "water_liters": int(take["water_liters"] * scale),
-                    "trauma_kits": max(take["trauma_kits"], int(take["trauma_kits"] * scale))
-                    if stock["trauma_kits"] >= take["trauma_kits"]
-                    else int(take["trauma_kits"] * scale),
-                    "food_rations": int(take["food_rations"] * scale),
-                    "portable_generators": int(take["portable_generators"] * scale),
+                    item: min(rem[item], stock[item])
+                    for item in ("water_liters", "trauma_kits", "food_rations", "portable_generators")
                 }
-                # Re-ensure stock and weight bounds
-                for k in take:
-                    take[k] = min(take[k], stock[k], rem[k])
-                while SupplyBundle(**take).total_weight_kg() > 5800.0 and take["water_liters"] > 100:
-                    take["water_liters"] -= 100
+                if sum(take.values()) == 0:
+                    continue
 
-            if sum(take.values()) == 0:
-                continue
+                bundle = SupplyBundle(**take)
+                if bundle.total_weight_kg() > 5800.0:
+                    scale = 5600.0 / bundle.total_weight_kg()
+                    take = {
+                        "water_liters": int(take["water_liters"] * scale),
+                        "trauma_kits": min(stock["trauma_kits"], rem["trauma_kits"], max(1, int(take["trauma_kits"] * scale)))
+                        if take["trauma_kits"] > 0
+                        else 0,
+                        "food_rations": int(take["food_rations"] * scale),
+                        "portable_generators": min(
+                            stock["portable_generators"],
+                            rem["portable_generators"],
+                            max(0, int(take["portable_generators"] * scale)),
+                        ),
+                    }
+                    for k in take:
+                        take[k] = min(take[k], stock[k], rem[k])
+                    while SupplyBundle(**take).total_weight_kg() > 5800.0 and take["water_liters"] > 100:
+                        take["water_liters"] -= 100
 
-            for k, qty in take.items():
-                stock[k] -= qty
-                rem[k] -= qty
+                if sum(take.values()) == 0:
+                    continue
 
-            camp_depots_used.setdefault(camp.id, set()).add(depot_id)
-            weight_kg = SupplyBundle(**take).total_weight_kg()
-            allocations.append(
-                AllocationItem(
-                    camp_id=camp.id,
-                    camp_name=camp.name,
-                    depot_id=depot_id,
-                    depot_name=depot_map[depot_id].name,
-                    water_liters=take["water_liters"],
-                    trauma_kits=take["trauma_kits"],
-                    food_rations=take["food_rations"],
-                    portable_generators=take["portable_generators"],
-                    estimated_weight_kg=weight_kg,
-                    priority_reason=f"{camp.severity.value} camp demand matched to {depot_map[depot_id].name}.",
+                made_progress = True
+                for k, qty in take.items():
+                    stock[k] -= qty
+                    rem[k] -= qty
+
+                camp_depots_used.setdefault(camp.id, set()).add(depot_id)
+                weight_kg = SupplyBundle(**take).total_weight_kg()
+                allocations.append(
+                    AllocationItem(
+                        camp_id=camp.id,
+                        camp_name=camp.name,
+                        depot_id=depot_id,
+                        depot_name=depot_map[depot_id].name,
+                        water_liters=take["water_liters"],
+                        trauma_kits=take["trauma_kits"],
+                        food_rations=take["food_rations"],
+                        portable_generators=take["portable_generators"],
+                        estimated_weight_kg=weight_kg,
+                        priority_reason=f"{camp.severity.value} camp demand matched to {depot_map[depot_id].name}.",
+                    )
                 )
-            )
 
         for item in ("water_liters", "trauma_kits", "food_rations", "portable_generators"):
             if rem[item] > 0:
@@ -228,6 +238,98 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
                     )
                 )
 
+    # Plan supplier procurement orders for any remaining depot-wide shortfalls
+    procurement_orders: list[ProcurementPlanItem] = []
+    if shortfalls and snap.suppliers:
+        in_flight_by_item: dict[str, int] = {
+            "water_liters": 0,
+            "trauma_kits": 0,
+            "food_rations": 0,
+            "portable_generators": 0,
+        }
+        for existing in snap.procurement_orders:
+            if existing.status in (ProcurementStatus.PLACED, ProcurementStatus.IN_TRANSIT):
+                for k, q in existing.items.as_dict().items():
+                    in_flight_by_item[k] += q
+
+        total_deficit = {
+            "water_liters": 0,
+            "trauma_kits": 0,
+            "food_rations": 0,
+            "portable_generators": 0,
+        }
+        for sf in shortfalls:
+            total_deficit[sf.item_type] += sf.shortfall_qty
+        for k in total_deficit:
+            total_deficit[k] = max(0, total_deficit[k] - in_flight_by_item[k])
+
+        if sum(total_deficit.values()) > 0:
+            # Prefer replenishing the primary stocked-out depot (or nearest central depot DEP-SEC/DEP-HYD-N)
+            dest_depot = next(
+                (d for d in snap.depots if d.inventory.trauma_kits == 0),
+                snap.depots[0],
+            )
+            supplier_stock = {
+                s.id: s.catalogue.as_dict() for s in snap.suppliers
+            }
+
+            def supplier_rank_key(sup: Supplier) -> float:
+                route = graph.find_safe_route(
+                    sup.node_id,
+                    dest_depot.node_id,
+                    weather_severity=snap.weather.severity_score,
+                )
+                travel_min = route.eta_minutes if route is not None else 999.0
+                # Lower score is better: balance safe travel time with reliability penalty
+                return travel_min + (1.0 - sup.reliability) * 60.0
+
+            for sup in sorted(snap.suppliers, key=supplier_rank_key):
+                if sum(total_deficit.values()) == 0:
+                    break
+                route = graph.find_safe_route(
+                    sup.node_id,
+                    dest_depot.node_id,
+                    weather_severity=snap.weather.severity_score,
+                )
+                if route is None:
+                    continue
+                cat = supplier_stock[sup.id]
+                order_items = {
+                    k: min(total_deficit[k], cat[k])
+                    for k in ("water_liters", "trauma_kits", "food_rations", "portable_generators")
+                }
+                if sum(order_items.values()) == 0:
+                    continue
+                for k, qty in order_items.items():
+                    cat[k] -= qty
+                    total_deficit[k] -= qty
+
+                lead_times = [
+                    sup.unit_lead_time_min.get(k, 10.0)
+                    for k, qty in order_items.items()
+                    if qty > 0
+                ]
+                eta_min = round(route.eta_minutes + (max(lead_times) if lead_times else 10.0), 1)
+                procurement_orders.append(
+                    ProcurementPlanItem(
+                        supplier_id=sup.id,
+                        supplier_name=sup.name,
+                        destination_id=dest_depot.id,
+                        destination_name=dest_depot.name,
+                        destination_type="DEPOT",
+                        water_liters=order_items["water_liters"],
+                        trauma_kits=order_items["trauma_kits"],
+                        food_rations=order_items["food_rations"],
+                        portable_generators=order_items["portable_generators"],
+                        eta_minutes=eta_min,
+                        rationale=(
+                            f"Procuring shortfall replenishment from {sup.name} "
+                            f"(reliability {int(sup.reliability * 100)}%, safe transit {route.eta_minutes} min) "
+                            f"to {dest_depot.name}."
+                        ),
+                    )
+                )
+
     split_camps = [cid for cid, d_set in camp_depots_used.items() if len(d_set) > 1]
     split_required = len(split_camps) > 0
 
@@ -235,8 +337,13 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
         f"Evaluated {len(snap.camps)} relief camps in strict severity order (CRITICAL -> HIGH -> MODERATE). "
         f"Generated {len(allocations)} stock-capped depot allocations across {len(snap.depots)} depots"
         + (
-            f" with multi-depot split fulfillment required for {', '.join(split_camps)}."
+            f" with multi-depot split fulfillment required for {', '.join(split_camps)}"
             if split_required
+            else ""
+        )
+        + (
+            f"; placed {len(procurement_orders)} supplier procurement order(s) for {len(shortfalls)} shortfall item(s)."
+            if procurement_orders
             else "."
         )
     )
@@ -244,6 +351,7 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
     return InventoryOutput(
         allocations=allocations,
         shortfalls=shortfalls,
+        procurement_orders=procurement_orders,
         split_fulfillment_required=split_required,
         split_camps=split_camps,
         rationale=rationale,

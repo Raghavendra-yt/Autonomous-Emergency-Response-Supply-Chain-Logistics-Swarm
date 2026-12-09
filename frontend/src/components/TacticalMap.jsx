@@ -5,8 +5,7 @@ import {
   FastForward,
   Layers,
   MapPin,
-  Pause,
-  Play,
+  Package,
   ShieldAlert,
   Truck,
   Warehouse,
@@ -47,6 +46,22 @@ function createCampIcon(camp, isSelected) {
     html: `<div style="display:flex;align-items:center;gap:4px;background:${palette.bg};color:${palette.text};border:2px solid ${palette.border};border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;white-space:nowrap;${ring}">
       <span>+</span>
       <span>${shortId}</span>
+    </div>`,
+  })
+}
+
+function createSupplierIcon(supplier, isSelected) {
+  const shortId = supplier.id.replace('SUP-', '')
+  const ring = isSelected
+    ? 'box-shadow: 0 0 0 3px #202124;'
+    : 'box-shadow: 0 2px 6px rgba(32,33,36,0.28);'
+  return L.divIcon({
+    className: 'aegis-div-icon',
+    iconSize: [74, 26],
+    iconAnchor: [37, 13],
+    html: `<div style="display:flex;align-items:center;gap:4px;background:#7B1FA2;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:6px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;${ring}">
+      <span style="display:inline-block;width:6px;height:6px;transform:rotate(45deg);background:#F3E5F5;"></span>
+      <span>SUP-${shortId}</span>
     </div>`,
   })
 }
@@ -109,11 +124,16 @@ export function TacticalMap({
       const item = snapshot.vehicles.find((v) => v.id === selected.id)
       return item ? { type: 'vehicle', item } : null
     }
+    if (selected.type === 'supplier') {
+      const item = (snapshot.suppliers || []).find((s) => s.id === selected.id)
+      return item ? { type: 'supplier', item } : null
+    }
     return null
   }, [selected, snapshot])
 
   const edges = snapshot?.edges || []
   const depots = snapshot?.depots || []
+  const suppliers = snapshot?.suppliers || []
   const camps = snapshot?.camps || []
   const vehicles = snapshot?.vehicles || []
   const dispatches = snapshot?.dispatches || []
@@ -266,6 +286,27 @@ export function TacticalMap({
             </Marker>
           ))}
 
+          {/* 4 Regional Telangana Suppliers */}
+          {suppliers.map((supplier) => (
+            <Marker
+              key={supplier.id}
+              position={[supplier.lat, supplier.lng]}
+              icon={createSupplierIcon(
+                supplier,
+                selectedEntity?.type === 'supplier' && selectedEntity.item.id === supplier.id
+              )}
+              eventHandlers={{
+                click: () => setSelected({ type: 'supplier', id: supplier.id }),
+              }}
+            >
+              <Tooltip direction="top" offset={[0, -12]}>
+                <span className="text-xs font-medium">
+                  {supplier.name} (Reliability {Math.round(supplier.reliability * 100)}%)
+                </span>
+              </Tooltip>
+            </Marker>
+          ))}
+
           {/* 5 Disaster Relief Camps */}
           {camps.map((camp) => (
             <Marker
@@ -328,9 +369,11 @@ export function TacticalMap({
             <span className="w-4 h-0.5 border-t-2 border-dashed border-[#D93025] inline-block" />
             <span>Flooded / Blocked Road</span>
           </div>
-          <div className="flex items-center gap-2 pt-0.5 border-t border-[#ECEFF1]">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 border-t border-[#ECEFF1]">
             <span className="w-2.5 h-2.5 rounded-xs bg-[#1A73E8] inline-block" />
             <span>Depot</span>
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#7B1FA2] inline-block ml-1" />
+            <span>Supplier</span>
             <span className="w-2.5 h-2.5 rounded-full bg-[#D93025] inline-block ml-1" />
             <span>Critical Camp</span>
           </div>
@@ -353,6 +396,9 @@ export function TacticalMap({
                 )}
                 {selectedEntity.type === 'vehicle' && (
                   <Truck className="w-4 h-4 text-[#1E8E3E] shrink-0" aria-hidden="true" />
+                )}
+                {selectedEntity.type === 'supplier' && (
+                  <Package className="w-4 h-4 text-[#7B1FA2] shrink-0" aria-hidden="true" />
                 )}
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#202124] truncate">
@@ -409,6 +455,43 @@ export function TacticalMap({
                     <div className="text-[10px] text-[#5F6368]">Generators</div>
                     <div className="font-mono font-semibold text-[#202124]">
                       {selectedEntity.item.inventory.portable_generators}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedEntity.type === 'supplier' && (
+              <div className="pt-2.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <DetailBadge tone="blue">
+                    Reliability {Math.round(selectedEntity.item.reliability * 100)}%
+                  </DetailBadge>
+                  <span className="text-[11px] text-[#5F6368]">{selectedEntity.item.region}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 pt-1 font-mono text-[11px]">
+                  <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2.5 py-1.5">
+                    <div className="text-[10px] text-[#5F6368] font-sans">Water (L)</div>
+                    <div className="font-semibold text-[#202124]">
+                      {selectedEntity.item.catalogue.water_liters.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2.5 py-1.5">
+                    <div className="text-[10px] text-[#5F6368] font-sans">Trauma Kits</div>
+                    <div className="font-semibold text-[#202124]">
+                      {selectedEntity.item.catalogue.trauma_kits.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2.5 py-1.5">
+                    <div className="text-[10px] text-[#5F6368] font-sans">Food Rations</div>
+                    <div className="font-semibold text-[#202124]">
+                      {selectedEntity.item.catalogue.food_rations.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2.5 py-1.5">
+                    <div className="text-[10px] text-[#5F6368] font-sans">Generators</div>
+                    <div className="font-semibold text-[#202124]">
+                      {selectedEntity.item.catalogue.portable_generators}
                     </div>
                   </div>
                 </div>
