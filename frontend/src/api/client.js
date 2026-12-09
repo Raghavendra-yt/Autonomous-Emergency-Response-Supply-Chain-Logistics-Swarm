@@ -1,0 +1,58 @@
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+async function request(path, options = {}) {
+  const url = `${API_BASE}${path}`;
+  const response = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    ...options,
+  });
+
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const errBody = await response.json();
+      if (errBody?.detail) {
+        message = errBody.detail;
+      }
+    } catch {
+      // Ignore parse failure
+    }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+export const apiClient = {
+  getHealth: () => request('/api/health'),
+  getState: () => request('/api/state'),
+  runSwarmDispatch: (triggerReason = 'Manual Swarm Dispatch Cycle') =>
+    request('/api/swarm/dispatch', {
+      method: 'POST',
+      body: JSON.stringify({ trigger_reason: triggerReason }),
+    }),
+  triggerDisruption: (disruptionType) =>
+    request('/api/simulate/disruption', {
+      method: 'POST',
+      body: JSON.stringify({ disruption_type: disruptionType }),
+    }),
+  resetSimulation: () =>
+    request('/api/simulate/reset', {
+      method: 'POST',
+    }),
+  tickSimulation: (stepPct = 10) =>
+    request('/api/simulate/tick', {
+      method: 'POST',
+      body: JSON.stringify({ step_pct: stepPct }),
+    }),
+  approveDispatch: (dispatchId) =>
+    request(`/api/dispatches/${encodeURIComponent(dispatchId)}/approve`, {
+      method: 'POST',
+    }),
+  overrideDispatchRoute: (dispatchId) =>
+    request(`/api/dispatches/${encodeURIComponent(dispatchId)}/override`, {
+      method: 'POST',
+    }),
+};

@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color-scheme: light;
+  }
+
+  body {
+    background-color: #F8F9FA;
+    color: #202124;
+    margin: 0;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+/* Custom clean Leaflet overrides for Google Cloud Console light theme */
+.leaflet-container {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #E8EAED;
+}
+
+.aegis-div-icon {
+  background: transparent;
+  border: none;
+}
+
+/* Subtle scrollbar for dense reasoning panel */
+.aegis-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.aegis-scroll::-webkit-scrollbar-track {
+  background: #F8F9FA;
+}
+
+.aegis-scroll::-webkit-scrollbar-thumb {
+  background: #DADCE0;
+  border-radius: 9999px;
+}
+
+.aegis-scroll::-webkit-scrollbar-thumb:hover {
+  background: #BDC1C6;
+}
