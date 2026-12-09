@@ -761,7 +761,11 @@ def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
     asyncio.run(_run_monitor_checks())
 
     # 6. Monitor API endpoints (/api/monitor/status, /api/monitor/toggle, /api/events/stream)
-    app = create_app(settings_override=Settings(gemini_api_key="", auto_monitor_enabled=True))
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=True, weather_source="simulated"
+        )
+    )
     with TestClient(app) as client:
         status_res = client.get("/api/monitor/status")
         assert status_res.status_code == 200
@@ -782,6 +786,89 @@ def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
             lines = [line for line in stream_res.iter_lines()]
             assert any("event: snapshot" in l for l in lines)
             assert any("data:" in l for l in lines)
+
+
+def test_weather_provider_live_cache_fallback_and_disruption_override() -> None:
+    """Verify OpenMeteoProvider success, 5-min caching, timeout/malformed fallback, and disruption override."""
+    from unittest.mock import MagicMock, patch
+
+    import httpx
+
+    from backend.config import Settings
+    from backend.engine.weather_provider import OpenMeteoProvider, WeatherManager
+
+    # 1. Mocked live Open-Meteo success + 5-min cache reuse
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = {
+        "current": {"precipitation": 36.0, "wind_speed_10m": 35.0, "weather_code": 95}
+    }
+    mock_client_instance = MagicMock()
+    mock_client_instance.get.return_value = mock_resp
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client_instance
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("backend.engine.weather_provider.httpx.Client", return_value=mock_client_cm):
+        manager = WeatherManager(
+            source_mode="auto",
+            cache_ttl_seconds=300.0,
+            live_provider=OpenMeteoProvider(timeout_seconds=5.0),
+        )
+        first = manager.get_weather()
+        second = manager.get_weather()
+        assert first.source == "LIVE"
+        assert second.source == "LIVE"
+        # 1 + 36/12 (3.0) + 35/35 (1.0) + 2.0 (WMO 95) = 7
+        assert first.severity_score == 7
+        assert first.flood_warning is True
+        assert mock_client_instance.get.call_count == 1  # Served from 5-min cache on 2nd call
+
+    # 2. Timeout falls back cleanly to SIMULATED
+    timeout_cm = MagicMock()
+    timeout_cm.__enter__.return_value.get.side_effect = httpx.TimeoutException("Timed out")
+    timeout_cm.__exit__.return_value = False
+    with patch("backend.engine.weather_provider.httpx.Client", return_value=timeout_cm):
+        mgr_timeout = WeatherManager(source_mode="auto", cache_ttl_seconds=300.0)
+        w_timeout = mgr_timeout.get_weather()
+        assert w_timeout.source == "SIMULATED"
+        assert mgr_timeout.active_source == "SIMULATED"
+
+    # 3. Malformed payload falls back cleanly to SIMULATED
+    bad_resp = MagicMock()
+    bad_resp.raise_for_status.return_value = None
+    bad_resp.json.return_value = {"unexpected": "shape"}
+    bad_cm = MagicMock()
+    bad_cm.__enter__.return_value.get.return_value = bad_resp
+    bad_cm.__exit__.return_value = False
+    with patch("backend.engine.weather_provider.httpx.Client", return_value=bad_cm):
+        mgr_bad = WeatherManager(source_mode="auto", cache_ttl_seconds=300.0)
+        w_bad = mgr_bad.get_weather()
+        assert w_bad.source == "SIMULATED"
+
+    # 4. Simulated FLASH_FLOOD overrides live weather while disruption is active
+    engine = SimulationEngine()
+    engine.trigger_disruption(DisruptionType.FLASH_FLOOD)
+    live_mgr = WeatherManager(source_mode="auto")
+    live_mgr.get_weather = MagicMock(  # type: ignore[method-assign]
+        return_value=first
+    )
+    updated = live_mgr.refresh_engine_weather(engine)
+    assert updated is False
+    assert engine.weather.severity_score == 9
+    assert engine.weather.source == "SIMULATED"
+
+    # 5. /api/health reports weather_source
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        )
+    )
+    client = TestClient(app)
+    health_res = client.get("/api/health")
+    assert health_res.status_code == 200
+    assert health_res.json()["weather_source"] == "SIMULATED"
+
 
 
 

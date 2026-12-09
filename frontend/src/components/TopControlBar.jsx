@@ -108,10 +108,15 @@ export function TopControlBar({
                     ? 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF]'
                     : 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]'
                 }`}
-                aria-label={`Weather severity ${weather.severity_score} out of 10`}
+                aria-label={`Weather severity ${weather.severity_score} out of 10 (${
+                  weather.source || health?.weather_source || 'SIMULATED'
+                })`}
               >
                 <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                Weather {weather.severity_score}/10
+                <span>Weather {weather.severity_score}/10</span>
+                <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-white/80 text-[#3C4043] border border-black/10">
+                  {weather.source || health?.weather_source || 'SIMULATED'}
+                </span>
               </span>
             )}
 

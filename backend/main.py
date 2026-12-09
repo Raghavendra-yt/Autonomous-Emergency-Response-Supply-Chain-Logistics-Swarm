@@ -16,6 +16,7 @@ from backend.api.routes import router as api_router
 from backend.config import Settings, get_settings
 from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
 from backend.engine.simulator import SimulationEngine
+from backend.engine.weather_provider import WeatherManager
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
@@ -29,9 +30,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     engine = SimulationEngine()
     orchestrator = SwarmOrchestrator(engine=engine, settings=settings)
     broadcaster = EventBroadcaster()
+    weather_manager = WeatherManager(source_mode=settings.weather_source)
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        if settings.weather_source != "simulated":
+            weather_manager.refresh_engine_weather(engine)
+            fastapi_app.state.monitor.capture_baseline(reset_cooldown=True)
         fastapi_app.state.monitor.start()
         try:
             yield
@@ -67,6 +72,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         interval_seconds=settings.auto_monitor_interval_seconds,
         cooldown_seconds=20.0,
         on_swarm_cycle=_on_autonomous_swarm,
+        weather_refresher=weather_manager.refresh_engine_weather,
     )
 
     app.state.settings = settings
@@ -74,6 +80,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.state.orchestrator = orchestrator
     app.state.broadcaster = broadcaster
     app.state.monitor = monitor
+    app.state.weather_manager = weather_manager
     app.state.rate_limiter = SlidingWindowRateLimiter(
         max_requests_per_minute=settings.rate_limit_per_minute
     )

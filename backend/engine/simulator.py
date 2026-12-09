@@ -140,6 +140,11 @@ class SimulationEngine:
             vehicle = self._get_vehicle_mut(vehicle_id)
             return vehicle.model_copy(deep=True) if vehicle is not None else None
 
+    def set_weather(self, weather: WeatherTelemetry) -> None:
+        """Update meteorological telemetry safely inside the engine lock."""
+        with self._lock:
+            self.weather = weather.model_copy(deep=True)
+
     def find_nearest_open_node(self, lat: float, lng: float) -> str:
         """Return the graph node ID closest to the given coordinates."""
         with self._lock:

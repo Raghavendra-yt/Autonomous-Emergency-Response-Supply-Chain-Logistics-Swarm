@@ -51,6 +51,7 @@ class HealthResponse(BaseModel):
     flash_model: str
     pro_model: str
     active_disruption: str | None
+    weather_source: str = "SIMULATED"
     monitor_running: bool = False
     monitor_enabled: bool = True
 
@@ -131,6 +132,12 @@ def health_check(request: Request) -> HealthResponse:
     monitor = _get_monitor(request)
     snap = engine.get_snapshot()
     mon_status = monitor.get_status()
+    weather_mgr = getattr(request.app.state, "weather_manager", None)
+    active_weather_source = (
+        snap.weather.source
+        if snap.active_disruption is not None
+        else (weather_mgr.active_source if weather_mgr is not None else snap.weather.source)
+    )
     return HealthResponse(
         status="healthy",
         service="AegisSwarm Emergency Response & Logistics Swarm",
@@ -138,6 +145,7 @@ def health_check(request: Request) -> HealthResponse:
         flash_model=settings.gemini_flash_model,
         pro_model=settings.gemini_pro_model,
         active_disruption=snap.active_disruption,
+        weather_source=active_weather_source,
         monitor_running=bool(mon_status["running"]),
         monitor_enabled=bool(mon_status["enabled"]),
     )

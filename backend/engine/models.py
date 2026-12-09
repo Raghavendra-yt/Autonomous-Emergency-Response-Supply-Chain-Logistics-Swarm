@@ -188,6 +188,7 @@ class WeatherTelemetry(BaseModel):
     wind_kph: float = Field(default=22.0, ge=0.0)
     flood_warning: bool = False
     advisory: str = "Light monsoon showers; arterial corridors passable."
+    source: Literal["LIVE", "SIMULATED"] = "SIMULATED"
 
 
 class DisruptionType(str, Enum):
