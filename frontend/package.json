@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "format": "prettier --write \"src/**/*.{js,jsx,css}\" index.html vite.config.js .prettierrc",
+    "format:check": "prettier --check \"src/**/*.{js,jsx,css}\" index.html vite.config.js .prettierrc"
   },
   "dependencies": {
     "leaflet": "^1.9.4",
@@ -24,6 +26,7 @@
     "@vitejs/plugin-react": "^4.4.1",
     "axe-core": "^4.14.1",
     "jsdom": "^31.0.1",
+    "prettier": "^3.10.2",
     "tailwindcss": "^4.1.0",
     "vite": "^6.3.5",
     "vitest": "^5.1.2"

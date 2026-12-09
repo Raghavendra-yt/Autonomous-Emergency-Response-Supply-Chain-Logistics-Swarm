@@ -18,8 +18,7 @@ vi.mock('react-leaflet', () => ({
       },
       children
     ),
-  Tooltip: ({ children }) =>
-    React.createElement('div', { 'data-testid': 'map-tooltip' }, children),
+  Tooltip: ({ children }) => React.createElement('div', { 'data-testid': 'map-tooltip' }, children),
 }))
 
 vi.mock('leaflet', () => ({

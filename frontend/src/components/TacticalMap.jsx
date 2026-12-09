@@ -16,7 +16,9 @@ const HYDERABAD_CENTER = [17.405, 78.53]
 
 function createDepotIcon(depot, isSelected) {
   const shortId = depot.id.replace('DEP-', '')
-  const ring = isSelected ? 'box-shadow: 0 0 0 3px #1A73E8;' : 'box-shadow: 0 2px 6px rgba(32,33,36,0.28);'
+  const ring = isSelected
+    ? 'box-shadow: 0 0 0 3px #1A73E8;'
+    : 'box-shadow: 0 2px 6px rgba(32,33,36,0.28);'
   return L.divIcon({
     className: 'aegis-div-icon',
     iconSize: [74, 28],
@@ -96,18 +98,15 @@ function DetailBadge({ children, tone = 'neutral' }) {
     blue: 'bg-[#E8F0FE] text-[#1557B0] border-[#D2E3FC]',
   }[tone]
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${cls}`}>
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${cls}`}
+    >
       {children}
     </span>
   )
 }
 
-export function TacticalMap({
-  snapshot,
-  monitorStatus,
-  sseConnected,
-  onStepTick,
-}) {
+export function TacticalMap({ snapshot, monitorStatus, sseConnected, onStepTick }) {
   const [selected, setSelected] = useState(null)
 
   const selectedEntity = useMemo(() => {
@@ -167,9 +166,7 @@ export function TacticalMap({
             aria-label={`Telemetry stream mode: ${sseConnected ? 'SSE Live Stream' : 'Read Polling Fallback'}`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
-                sseConnected ? 'bg-[#137333]' : 'bg-[#5F6368]'
-              }`}
+              className={`w-2 h-2 rounded-full ${sseConnected ? 'bg-[#137333]' : 'bg-[#5F6368]'}`}
               aria-hidden="true"
             />
             {monitorStatus?.enabled ? 'Autonomous Fleet Stream' : 'Manual Fleet View'}
@@ -201,176 +198,177 @@ export function TacticalMap({
             <div className="h-3 w-64 bg-[#E8EAED] rounded" />
           </div>
         ) : (
-        <MapContainer
-          center={HYDERABAD_CENTER}
-          zoom={11}
-          className="h-full w-full z-0"
-          scrollWheelZoom={true}
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-            url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-          />
+          <MapContainer
+            center={HYDERABAD_CENTER}
+            zoom={11}
+            className="h-full w-full z-0"
+            scrollWheelZoom={true}
+          >
+            <TileLayer
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+              url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+            />
 
-          {/* Base Road Graph Segments */}
-          {edges.map((edge) => {
-            const isHazard = edge.status === 'FLOODED' || edge.status === 'BLOCKED'
-            return (
-              <Polyline
-                key={edge.id}
-                positions={edge.coordinates}
-                pathOptions={{
-                  color: isHazard ? '#D93025' : '#9AA0A6',
-                  weight: isHazard ? 4.5 : 2,
-                  opacity: isHazard ? 0.92 : 0.45,
-                  dashArray: isHazard ? '7, 6' : undefined,
-                }}
-              >
-                <Tooltip sticky>
-                  <div className="text-xs">
-                    <div className="font-semibold">{edge.name}</div>
-                    <div>
-                      {edge.id} &bull; {edge.distance_km} km &bull; Status:{' '}
-                      <strong className={isHazard ? 'text-[#D93025]' : 'text-[#1E8E3E]'}>
-                        {edge.status}
-                      </strong>
-                    </div>
-                  </div>
-                </Tooltip>
-              </Polyline>
-            )
-          })}
-
-          {/* Active Dispatch Corridors (Safe = Emerald #1E8E3E, Caution = Amber #F9AB00) */}
-          {dispatches
-            .filter(
-              (d) =>
-                d.approval_status !== 'EXECUTED' &&
-                d.approval_status !== 'REJECTED' &&
-                d.primary_route?.coordinates?.length > 1
-            )
-            .map((order) => {
-              const isCaution =
-                order.route_risk_score > 7.0 ||
-                order.primary_route.uses_flooded_segments ||
-                order.approval_status === 'REQUIRES_HUMAN_APPROVAL'
+            {/* Base Road Graph Segments */}
+            {edges.map((edge) => {
+              const isHazard = edge.status === 'FLOODED' || edge.status === 'BLOCKED'
               return (
                 <Polyline
-                  key={order.dispatch_id}
-                  positions={order.primary_route.coordinates}
+                  key={edge.id}
+                  positions={edge.coordinates}
                   pathOptions={{
-                    color: isCaution ? '#F9AB00' : '#1E8E3E',
-                    weight: 5,
-                    opacity: 0.92,
-                    dashArray: isCaution ? '10, 5' : undefined,
+                    color: isHazard ? '#D93025' : '#9AA0A6',
+                    weight: isHazard ? 4.5 : 2,
+                    opacity: isHazard ? 0.92 : 0.45,
+                    dashArray: isHazard ? '7, 6' : undefined,
                   }}
                 >
                   <Tooltip sticky>
                     <div className="text-xs">
-                      <div className="font-semibold">
-                        {order.vehicle_id}: {order.depot_id} &rarr; {order.camp_id}
-                      </div>
+                      <div className="font-semibold">{edge.name}</div>
                       <div>
-                        ETA: {order.primary_route.eta_minutes} min &bull; Risk: {order.route_risk_score}/10
+                        {edge.id} &bull; {edge.distance_km} km &bull; Status:{' '}
+                        <strong className={isHazard ? 'text-[#D93025]' : 'text-[#1E8E3E]'}>
+                          {edge.status}
+                        </strong>
                       </div>
-                      <div>Status: {order.approval_status}</div>
                     </div>
                   </Tooltip>
                 </Polyline>
               )
             })}
 
-          {/* 4 Regional Supply Depots */}
-          {depots.map((depot) => (
-            <Marker
-              key={depot.id}
-              position={[depot.lat, depot.lng]}
-              alt={`Supply Depot: ${depot.name}`}
-              title={`Supply Depot: ${depot.name}`}
-              icon={createDepotIcon(
-                depot,
-                selectedEntity?.type === 'depot' && selectedEntity.item.id === depot.id
-              )}
-              eventHandlers={{
-                click: () => setSelected({ type: 'depot', id: depot.id }),
-              }}
-            >
-              <Tooltip direction="top" offset={[0, -12]}>
-                <span className="text-xs font-medium">{depot.name} (Click for inventory)</span>
-              </Tooltip>
-            </Marker>
-          ))}
+            {/* Active Dispatch Corridors (Safe = Emerald #1E8E3E, Caution = Amber #F9AB00) */}
+            {dispatches
+              .filter(
+                (d) =>
+                  d.approval_status !== 'EXECUTED' &&
+                  d.approval_status !== 'REJECTED' &&
+                  d.primary_route?.coordinates?.length > 1
+              )
+              .map((order) => {
+                const isCaution =
+                  order.route_risk_score > 7.0 ||
+                  order.primary_route.uses_flooded_segments ||
+                  order.approval_status === 'REQUIRES_HUMAN_APPROVAL'
+                return (
+                  <Polyline
+                    key={order.dispatch_id}
+                    positions={order.primary_route.coordinates}
+                    pathOptions={{
+                      color: isCaution ? '#F9AB00' : '#1E8E3E',
+                      weight: 5,
+                      opacity: 0.92,
+                      dashArray: isCaution ? '10, 5' : undefined,
+                    }}
+                  >
+                    <Tooltip sticky>
+                      <div className="text-xs">
+                        <div className="font-semibold">
+                          {order.vehicle_id}: {order.depot_id} &rarr; {order.camp_id}
+                        </div>
+                        <div>
+                          ETA: {order.primary_route.eta_minutes} min &bull; Risk:{' '}
+                          {order.route_risk_score}/10
+                        </div>
+                        <div>Status: {order.approval_status}</div>
+                      </div>
+                    </Tooltip>
+                  </Polyline>
+                )
+              })}
 
-          {/* 4 Regional Telangana Suppliers */}
-          {suppliers.map((supplier) => (
-            <Marker
-              key={supplier.id}
-              position={[supplier.lat, supplier.lng]}
-              alt={`Regional Supplier: ${supplier.name}`}
-              title={`Regional Supplier: ${supplier.name}`}
-              icon={createSupplierIcon(
-                supplier,
-                selectedEntity?.type === 'supplier' && selectedEntity.item.id === supplier.id
-              )}
-              eventHandlers={{
-                click: () => setSelected({ type: 'supplier', id: supplier.id }),
-              }}
-            >
-              <Tooltip direction="top" offset={[0, -12]}>
-                <span className="text-xs font-medium">
-                  {supplier.name} (Reliability {Math.round(supplier.reliability * 100)}%)
-                </span>
-              </Tooltip>
-            </Marker>
-          ))}
+            {/* 4 Regional Supply Depots */}
+            {depots.map((depot) => (
+              <Marker
+                key={depot.id}
+                position={[depot.lat, depot.lng]}
+                alt={`Supply Depot: ${depot.name}`}
+                title={`Supply Depot: ${depot.name}`}
+                icon={createDepotIcon(
+                  depot,
+                  selectedEntity?.type === 'depot' && selectedEntity.item.id === depot.id
+                )}
+                eventHandlers={{
+                  click: () => setSelected({ type: 'depot', id: depot.id }),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -12]}>
+                  <span className="text-xs font-medium">{depot.name} (Click for inventory)</span>
+                </Tooltip>
+              </Marker>
+            ))}
 
-          {/* 5 Disaster Relief Camps */}
-          {camps.map((camp) => (
-            <Marker
-              key={camp.id}
-              position={[camp.lat, camp.lng]}
-              alt={`Relief Camp: ${camp.name} (${camp.severity})`}
-              title={`Relief Camp: ${camp.name} (${camp.severity})`}
-              icon={createCampIcon(
-                camp,
-                selectedEntity?.type === 'camp' && selectedEntity.item.id === camp.id
-              )}
-              eventHandlers={{
-                click: () => setSelected({ type: 'camp', id: camp.id }),
-              }}
-            >
-              <Tooltip direction="top" offset={[0, -12]}>
-                <span className="text-xs font-medium">
-                  {camp.name} [{camp.severity}]
-                </span>
-              </Tooltip>
-            </Marker>
-          ))}
+            {/* 4 Regional Telangana Suppliers */}
+            {suppliers.map((supplier) => (
+              <Marker
+                key={supplier.id}
+                position={[supplier.lat, supplier.lng]}
+                alt={`Regional Supplier: ${supplier.name}`}
+                title={`Regional Supplier: ${supplier.name}`}
+                icon={createSupplierIcon(
+                  supplier,
+                  selectedEntity?.type === 'supplier' && selectedEntity.item.id === supplier.id
+                )}
+                eventHandlers={{
+                  click: () => setSelected({ type: 'supplier', id: supplier.id }),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -12]}>
+                  <span className="text-xs font-medium">
+                    {supplier.name} (Reliability {Math.round(supplier.reliability * 100)}%)
+                  </span>
+                </Tooltip>
+              </Marker>
+            ))}
 
-          {/* 6 Fleet Vehicles */}
-          {vehicles.map((vehicle) => (
-            <Marker
-              key={vehicle.id}
-              position={[vehicle.lat, vehicle.lng]}
-              alt={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
-              title={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
-              icon={createVehicleIcon(
-                vehicle,
-                selectedEntity?.type === 'vehicle' && selectedEntity.item.id === vehicle.id
-              )}
-              zIndexOffset={600}
-              eventHandlers={{
-                click: () => setSelected({ type: 'vehicle', id: vehicle.id }),
-              }}
-            >
-              <Tooltip direction="top" offset={[0, -10]}>
-                <span className="text-xs font-medium">
-                  {vehicle.id} ({vehicle.status})
-                </span>
-              </Tooltip>
-            </Marker>
-          ))}
-        </MapContainer>
+            {/* 5 Disaster Relief Camps */}
+            {camps.map((camp) => (
+              <Marker
+                key={camp.id}
+                position={[camp.lat, camp.lng]}
+                alt={`Relief Camp: ${camp.name} (${camp.severity})`}
+                title={`Relief Camp: ${camp.name} (${camp.severity})`}
+                icon={createCampIcon(
+                  camp,
+                  selectedEntity?.type === 'camp' && selectedEntity.item.id === camp.id
+                )}
+                eventHandlers={{
+                  click: () => setSelected({ type: 'camp', id: camp.id }),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -12]}>
+                  <span className="text-xs font-medium">
+                    {camp.name} [{camp.severity}]
+                  </span>
+                </Tooltip>
+              </Marker>
+            ))}
+
+            {/* 6 Fleet Vehicles */}
+            {vehicles.map((vehicle) => (
+              <Marker
+                key={vehicle.id}
+                position={[vehicle.lat, vehicle.lng]}
+                alt={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
+                title={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
+                icon={createVehicleIcon(
+                  vehicle,
+                  selectedEntity?.type === 'vehicle' && selectedEntity.item.id === vehicle.id
+                )}
+                zIndexOffset={600}
+                eventHandlers={{
+                  click: () => setSelected({ type: 'vehicle', id: vehicle.id }),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -10]}>
+                  <span className="text-xs font-medium">
+                    {vehicle.id} ({vehicle.status})
+                  </span>
+                </Tooltip>
+              </Marker>
+            ))}
+          </MapContainer>
         )}
 
         {/* Map Legend Overlay */}
@@ -385,19 +383,31 @@ export function TacticalMap({
             <span>Safe Route (Risk &le; 7)</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#F9AB00] inline-block" aria-hidden="true" />
+            <span
+              className="w-4 h-0.5 border-t-2 border-dashed border-[#F9AB00] inline-block"
+              aria-hidden="true"
+            />
             <span>Caution / Review Route</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#D93025] inline-block" aria-hidden="true" />
+            <span
+              className="w-4 h-0.5 border-t-2 border-dashed border-[#D93025] inline-block"
+              aria-hidden="true"
+            />
             <span>Flooded / Blocked Road</span>
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-0.5 border-t border-[#ECEFF1]">
             <span className="w-2.5 h-2.5 rounded-xs bg-[#1557B0] inline-block" aria-hidden="true" />
             <span>Depot</span>
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#7B1FA2] inline-block ml-1" aria-hidden="true" />
+            <span
+              className="w-2.5 h-2.5 rounded-xs bg-[#7B1FA2] inline-block ml-1"
+              aria-hidden="true"
+            />
             <span>Supplier</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-[#C5221F] inline-block ml-1" aria-hidden="true" />
+            <span
+              className="w-2.5 h-2.5 rounded-full bg-[#C5221F] inline-block ml-1"
+              aria-hidden="true"
+            />
             <span>Critical Camp</span>
           </div>
         </div>
@@ -598,7 +608,8 @@ export function TacticalMap({
                   <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2 py-1.5">
                     <div className="text-[10px] text-[#5F6368] font-sans">Payload</div>
                     <div className="font-semibold">
-                      {Math.round(selectedEntity.item.current_load_kg)}/{selectedEntity.item.max_payload_kg} kg
+                      {Math.round(selectedEntity.item.current_load_kg)}/
+                      {selectedEntity.item.max_payload_kg} kg
                     </div>
                   </div>
                   <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2 py-1.5">
@@ -613,8 +624,12 @@ export function TacticalMap({
 
                 {selectedEntity.item.assigned_camp_id && (
                   <div className="text-[11px] text-[#3C4043] flex items-center justify-between bg-[#E8F0FE] border border-[#D2E3FC] rounded-lg px-2.5 py-1.5">
-                    <span>Target: <strong>{selectedEntity.item.assigned_camp_id}</strong></span>
-                    <span className="font-mono">Risk {selectedEntity.item.route_risk_score}/10</span>
+                    <span>
+                      Target: <strong>{selectedEntity.item.assigned_camp_id}</strong>
+                    </span>
+                    <span className="font-mono">
+                      Risk {selectedEntity.item.route_risk_score}/10
+                    </span>
                   </div>
                 )}
               </div>

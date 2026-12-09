@@ -79,9 +79,7 @@ export function KpiStrip({ kpis, loading = false }) {
               className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-[0_1px_2px_rgba(60,64,67,0.06)]"
             >
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-[#5F6368] truncate">
-                  {card.label}
-                </p>
+                <p className="text-[11px] font-medium text-[#5F6368] truncate">{card.label}</p>
                 <div className="flex items-baseline gap-1.5 mt-1">
                   <span className="text-xl font-semibold text-[#202124] font-mono tabular-nums">
                     {card.value}

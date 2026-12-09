@@ -87,9 +87,7 @@ export function TopControlBar({
               aria-label={`System health status: ${isHealthy ? 'Operational' : 'Connecting'}`}
             >
               <span
-                className={`w-2 h-2 rounded-full ${
-                  isHealthy ? 'bg-[#137333]' : 'bg-[#C5221F]'
-                }`}
+                className={`w-2 h-2 rounded-full ${isHealthy ? 'bg-[#137333]' : 'bg-[#C5221F]'}`}
                 aria-hidden="true"
               />
               {isHealthy ? 'System Operational' : 'Backend Offline'}
@@ -155,7 +153,11 @@ export function TopControlBar({
         </div>
 
         {/* One-Click Scenarios & Swarm Actions */}
-        <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Simulation scenario controls">
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="toolbar"
+          aria-label="Simulation scenario controls"
+        >
           <button
             type="button"
             disabled={isBusy}
@@ -198,7 +200,9 @@ export function TopControlBar({
             }`}
           >
             <TrendingUp className="w-3.5 h-3.5 text-[#D93025]" aria-hidden="true" />
-            {loadingAction === 'CAMP_SURGE_AND_STOCKOUT' ? 'Rebalancing...' : 'Trigger Demand Surge'}
+            {loadingAction === 'CAMP_SURGE_AND_STOCKOUT'
+              ? 'Rebalancing...'
+              : 'Trigger Demand Surge'}
           </button>
 
           <div className="h-5 w-px bg-[#DADCE0] hidden sm:block mx-0.5" aria-hidden="true" />

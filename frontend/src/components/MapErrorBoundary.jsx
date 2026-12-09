@@ -40,7 +40,8 @@ export class MapErrorBoundary extends React.Component {
               Tactical Map Temporarily Unavailable
             </h2>
             <p className="text-xs text-[#5F6368]">
-              {this.state.errorMessage} The autonomous logistics swarm and dispatch panel remain active.
+              {this.state.errorMessage} The autonomous logistics swarm and dispatch panel remain
+              active.
             </p>
           </div>
           <button

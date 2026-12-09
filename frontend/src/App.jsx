@@ -19,10 +19,7 @@ export function App() {
 
   const loadInitialState = useCallback(async () => {
     try {
-      const [healthRes, stateRes] = await Promise.all([
-        apiClient.getHealth(),
-        apiClient.getState(),
-      ])
+      const [healthRes, stateRes] = await Promise.all([apiClient.getHealth(), apiClient.getState()])
       setHealth(healthRes)
       setSnapshot(stateRes.snapshot)
       setLastSwarm(stateRes.last_swarm || null)
@@ -240,10 +237,7 @@ export function App() {
       />
 
       {errorBanner && (
-        <div
-          role="alert"
-          className="max-w-[1680px] mx-auto w-full px-4 lg:px-6 pt-3"
-        >
+        <div role="alert" className="max-w-[1680px] mx-auto w-full px-4 lg:px-6 pt-3">
           <div className="bg-[#FCE8E6] border border-[#FAD2CF] text-[#C5221F] rounded-xl px-4 py-2.5 text-xs font-medium flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{errorBanner}</span>

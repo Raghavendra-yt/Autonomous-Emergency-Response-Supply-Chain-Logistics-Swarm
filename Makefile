@@ -31,6 +31,7 @@ test:
 lint:
 	$(RUFF) check .
 	$(PYTHON) scripts/check_no_secrets.py
+	cd frontend && npm run format:check
 
 build:
 	cd frontend && npm ci --no-audit --no-fund && npm run build

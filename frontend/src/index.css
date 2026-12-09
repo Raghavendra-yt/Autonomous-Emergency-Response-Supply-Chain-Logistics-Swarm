@@ -1,26 +1,34 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @layer base {
   :root {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family:
+      'Inter',
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
     color-scheme: light;
   }
 
   body {
-    background-color: #F8F9FA;
+    background-color: #f8f9fa;
     color: #202124;
     margin: 0;
   }
 
-  code, pre, .font-mono {
+  code,
+  pre,
+  .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
   button:focus-visible,
   a:focus-visible,
-  [role="button"]:focus-visible,
+  [role='button']:focus-visible,
   [tabindex]:focus-visible {
-    outline: 2px solid #1A73E8;
+    outline: 2px solid #1a73e8;
     outline-offset: 2px;
   }
 }
@@ -38,8 +46,14 @@
 
 /* Custom clean Leaflet overrides for Google Cloud Console light theme */
 .leaflet-container {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  background: #E8EAED;
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  background: #e8eaed;
 }
 
 .aegis-div-icon {
@@ -53,14 +67,14 @@
 }
 
 .aegis-scroll::-webkit-scrollbar-track {
-  background: #F8F9FA;
+  background: #f8f9fa;
 }
 
 .aegis-scroll::-webkit-scrollbar-thumb {
-  background: #DADCE0;
+  background: #dadce0;
   border-radius: 9999px;
 }
 
 .aegis-scroll::-webkit-scrollbar-thumb:hover {
-  background: #BDC1C6;
+  background: #bdc1c6;
 }

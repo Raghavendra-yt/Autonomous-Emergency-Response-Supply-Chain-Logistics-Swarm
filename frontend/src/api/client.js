@@ -1,9 +1,9 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-const ADMIN_API_KEY = (import.meta.env.VITE_ADMIN_API_KEY || '').trim();
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+const ADMIN_API_KEY = (import.meta.env.VITE_ADMIN_API_KEY || '').trim()
 
 async function request(path, options = {}) {
-  const url = `${API_BASE}${path}`;
-  const adminHeaders = ADMIN_API_KEY ? { 'X-Admin-Key': ADMIN_API_KEY } : {};
+  const url = `${API_BASE}${path}`
+  const adminHeaders = ADMIN_API_KEY ? { 'X-Admin-Key': ADMIN_API_KEY } : {}
   const response = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
@@ -11,21 +11,21 @@ async function request(path, options = {}) {
       ...(options.headers || {}),
     },
     ...options,
-  });
+  })
 
   if (!response.ok) {
-    let message = `HTTP ${response.status}`;
+    let message = `HTTP ${response.status}`
     try {
-      const errBody = await response.json();
+      const errBody = await response.json()
       if (errBody?.detail) {
-        message = errBody.detail;
+        message = errBody.detail
       }
     } catch {
       // Ignore parse failure
     }
-    throw new Error(message);
+    throw new Error(message)
   }
-  return response.json();
+  return response.json()
 }
 
 export const apiClient = {
@@ -71,4 +71,4 @@ export const apiClient = {
   getEventsStreamUrl: () => `${API_BASE}/api/events/stream`,
   getSuppliers: () => request('/api/suppliers'),
   getProcurement: () => request('/api/procurement'),
-};
+}
