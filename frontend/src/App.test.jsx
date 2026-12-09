@@ -321,12 +321,12 @@ describe('AegisSwarm Command Center Dashboard', () => {
       expect(screen.getByText('AegisSwarm')).toBeInTheDocument()
     })
 
-    // Telemetry Provenance status strip clearly communicates simulated vs live layers
+    // Telemetry Provenance status strip clearly communicates simulated vs live layers cleanly
     const provenance = screen.getByRole('region', {
       name: 'Operational Transparency Status Strip',
     })
     expect(provenance).toHaveTextContent('SIMULATED')
-    expect(provenance).toHaveTextContent('FALLBACK')
+    expect(provenance).toHaveTextContent(/Fallback \(No Key\)|Deterministic Solver/)
     expect(provenance).toHaveTextContent('LIVE')
 
     const audit = await axe.run(container, {

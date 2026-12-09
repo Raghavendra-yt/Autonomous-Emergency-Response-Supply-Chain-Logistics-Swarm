@@ -1,7 +1,7 @@
 import React from 'react'
 import { Clock, Cpu, PackageCheck, ShieldAlert, Truck } from 'lucide-react'
 
-export function KpiStrip({ kpis, loading = false }) {
+export function KpiStrip({ kpis, vehicles, loading = false }) {
   if (loading || !kpis) {
     return (
       <section
@@ -13,7 +13,7 @@ export function KpiStrip({ kpis, loading = false }) {
           {[1, 2, 3, 4, 5].map((idx) => (
             <div
               key={idx}
-              className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 animate-pulse"
+              className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 animate-pulse min-h-[78px]"
             >
               <div className="space-y-2 flex-1">
                 <div className="h-3 bg-[#E8EAED] rounded w-3/4" />
@@ -26,6 +26,15 @@ export function KpiStrip({ kpis, loading = false }) {
       </section>
     )
   }
+
+  const totalTrucks = vehicles?.length || 6
+  const activeTrucks = vehicles
+    ? vehicles.filter((v) => v.status === 'EN_ROUTE' || v.status === 'REROUTING').length
+    : Math.round(((kpis?.fleet_utilization_pct ?? 0) / 100) * totalTrucks)
+  const utilizationPct =
+    kpis?.fleet_utilization_pct !== undefined
+      ? Math.round(kpis.fleet_utilization_pct)
+      : Math.round((activeTrucks / totalTrucks) * 100)
 
   const cards = [
     {
@@ -44,8 +53,8 @@ export function KpiStrip({ kpis, loading = false }) {
     },
     {
       label: 'Fleet Utilization (%)',
-      value: `${Math.round(kpis?.fleet_utilization_pct ?? 0)}%`,
-      unit: 'of 6 trucks',
+      value: `${utilizationPct}%`,
+      unit: `${activeTrucks} / ${totalTrucks} active`,
       icon: Truck,
       accent: 'text-[#1967D2] bg-[#E8F0FE]',
     },
@@ -76,15 +85,15 @@ export function KpiStrip({ kpis, loading = false }) {
           return (
             <div
               key={card.label}
-              className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-[0_1px_2px_rgba(60,64,67,0.06)]"
+              className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-[0_1px_2px_rgba(60,64,67,0.06)] min-h-[78px]"
             >
               <div className="min-w-0">
                 <p className="text-[11px] font-medium text-[#5F6368] truncate">{card.label}</p>
                 <div className="flex items-baseline gap-1.5 mt-1">
-                  <span className="text-xl font-semibold text-[#202124] font-mono tabular-nums">
+                  <span className="text-xl font-semibold tracking-tight text-[#202124] font-mono tabular-nums">
                     {card.value}
                   </span>
-                  <span className="text-[11px] text-[#5F6368]">{card.unit}</span>
+                  <span className="text-[11px] text-[#5F6368] truncate">{card.unit}</span>
                 </div>
               </div>
               <div

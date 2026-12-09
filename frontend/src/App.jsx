@@ -254,7 +254,11 @@ export function App() {
         </div>
       )}
 
-      <KpiStrip kpis={snapshot?.kpis} loading={snapshot === null && !errorBanner} />
+      <KpiStrip
+        kpis={snapshot?.kpis}
+        vehicles={snapshot?.vehicles}
+        loading={snapshot === null && !errorBanner}
+      />
 
       <div className="max-w-[1680px] mx-auto w-full px-4 lg:px-6 py-4 flex-1 flex flex-col lg:flex-row gap-4">
         {/* Center-Left Tactical Map (60% width on desktop) */}

@@ -62,18 +62,23 @@ export function SwarmTraceView({
     <div className="space-y-3">
       {/* Coordinator Executive Summary */}
       <div
-        className="bg-white border border-[#D2E3FC] rounded-xl p-3 space-y-1.5"
+        className="bg-white border border-[#D2E3FC] rounded-xl p-3.5 space-y-2 shadow-[0_1px_2px_rgba(60,64,67,0.05)]"
         aria-live="polite"
         role="region"
         aria-label="Swarm coordinator execution summary"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1557B0]">
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Coordinator Decision Rationale</span>
           </div>
-          <span className="font-mono text-[11px] text-[#5F6368]">
-            {lastSwarm.total_latency_ms} ms &bull; {lastSwarm.execution_mode.toUpperCase()}
+          <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#DADCE0] text-[#3C4043]">
+            {lastSwarm.total_latency_ms} ms &bull;{' '}
+            {lastSwarm.execution_mode === 'fallback'
+              ? 'Deterministic Solver'
+              : lastSwarm.execution_mode === 'gemini'
+                ? 'Gemini AI'
+                : 'Gemini Hybrid'}
           </span>
         </div>
         <p className="text-xs text-[#3C4043] leading-relaxed">{lastSwarm.coordinator_rationale}</p>
