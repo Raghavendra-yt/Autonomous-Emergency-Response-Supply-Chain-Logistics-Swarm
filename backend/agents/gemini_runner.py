@@ -1,14 +1,15 @@
-"""Gemini 2.5 SDK execution wrapper with Function Calling + Structured Outputs."""
+"""Gemini SDK execution wrapper with timeouts, backoff retries, and fallback."""
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, TypeVar
+from dataclasses import dataclass
+from typing import Any, Callable, Generic, TypeVar
 
 from google import genai
 from google.genai import types
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from backend.config import Settings, get_settings
 
@@ -16,27 +17,263 @@ T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class AgentRunResult(Generic[T]):
+    """Thread-safe result bundle returned by GeminiAgentRunner."""
+
+    output: T
+    execution_mode: str
+    latency_ms: int
+    model_used: str
+    fallback_reason: str | None = None
+
+
+def _is_transient_rate_or_capacity_error(exc: Exception) -> bool:
+    """Return True for HTTP 429 / 503 transient capacity errors eligible for backoff."""
+    msg = str(exc).upper()
+    return any(
+        token in msg
+        for token in ("429", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "RATE LIMIT")
+    )
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    """Return True when a configured model ID is deprecated/not found."""
+    msg = str(exc).upper()
+    return "404" in msg or "NOT_FOUND" in msg
+
+
+def _is_unsupported_combined_tools_error(exc: Exception) -> bool:
+    """Return True when the API rejects tools + response_schema in one request."""
+    msg = str(exc).upper()
+    return "400" in msg or "INVALID_ARGUMENT" in msg or "UNSUPPORTED" in msg
+
+
+def _classify_fallback_reason(exc: Exception | None) -> str:
+    """Produce a concise, secret-free diagnostic reason for deterministic fallback."""
+    if exc is None:
+        return "Deterministic fallback solver selected"
+    if isinstance(exc, (TimeoutError,)) or "TIMEOUT" in str(exc).upper():
+        return f"Gemini request timed out ({type(exc).__name__})"
+    if isinstance(exc, ValidationError) or "JSON" in str(exc).upper():
+        return f"Structured schema/JSON validation failed ({type(exc).__name__})"
+    msg = str(exc)
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg.upper():
+        return "Gemini rate limit (429) exceeded after retries"
+    if "503" in msg or "UNAVAILABLE" in msg.upper():
+        return "Gemini service unavailable (503) after retries"
+    if "404" in msg or "NOT_FOUND" in msg.upper():
+        return "Configured Gemini model unavailable (404)"
+    return f"Gemini API fallback ({type(exc).__name__})"
+
+
 class GeminiAgentRunner:
-    """Executes Gemini specialist/coordinator agents with automatic fallback."""
+    """Executes Gemini specialist/coordinator agents with timeout, retry, and fallback."""
 
-    _FLASH_FALLBACKS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
-    _PRO_FALLBACKS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash")
-
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        retry_backoff_base_seconds: float = 0.35,
+        max_retries: int = 2,
+    ) -> None:
         self.settings = settings or get_settings()
+        self.retry_backoff_base_seconds = retry_backoff_base_seconds
+        self.max_retries = max_retries
         self._client: genai.Client | None = None
-        self.last_model_used: str = ""
         if self.settings.gemini_enabled:
-            self._client = genai.Client(api_key=self.settings.gemini_api_key)
+            timeout_ms = max(1000, int(self.settings.gemini_timeout_seconds * 1000))
+            self._client = genai.Client(
+                api_key=self.settings.gemini_api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
 
-    def _candidate_models(self, model_name: str) -> list[str]:
-        """Build ordered list of candidate models so deprecated 2.5 models upgrade gracefully."""
-        pool = self._PRO_FALLBACKS if "pro" in model_name.lower() else self._FLASH_FALLBACKS
-        candidates = [model_name]
-        for alt in pool:
-            if alt not in candidates:
-                candidates.append(alt)
+    def _candidate_models(self, primary_model: str) -> list[str]:
+        """Build candidate models purely from env-configured primary and fallback lists."""
+        candidates = [primary_model]
+        for alt in self.settings.gemini_fallback_models:
+            cleaned = alt.strip()
+            if cleaned and cleaned not in candidates:
+                candidates.append(cleaned)
         return candidates
+
+    def _parse_structured_response(
+        self,
+        response: Any,
+        output_schema: type[T],
+    ) -> T:
+        """Validate Gemini response against the target Pydantic schema."""
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, output_schema):
+            return parsed
+        text = getattr(response, "text", None)
+        if text:
+            return output_schema.model_validate_json(text)
+        raise ValueError("Empty structured response from Gemini model.")
+
+    def _invoke_model_once(
+        self,
+        *,
+        candidate_model: str,
+        system_instruction: str,
+        user_prompt: str,
+        tools: list[Callable[..., Any]],
+        output_schema: type[T],
+    ) -> T:
+        """Execute combined tool+schema call if supported, else clean 2-phase call."""
+        assert self._client is not None
+        if tools:
+            try:
+                combined_resp = self._client.models.generate_content(
+                    model=candidate_model,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=(
+                            f"{system_instruction}\n"
+                            "Call the provided inspection tools first to read live simulation "
+                            "state, then output a single JSON object matching the response schema."
+                        ),
+                        tools=tools,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                            maximum_remote_calls=6
+                        ),
+                        response_mime_type="application/json",
+                        response_schema=output_schema,
+                        temperature=0.1,
+                    ),
+                )
+                return self._parse_structured_response(combined_resp, output_schema)
+            except Exception as combined_exc:
+                if not _is_unsupported_combined_tools_error(combined_exc):
+                    raise
+
+            # 2-phase fallback when a model/endpoint separates function calling & response_schema
+            tool_resp = self._client.models.generate_content(
+                model=candidate_model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        f"{system_instruction}\n"
+                        "Always call the provided inspection tools first to inspect real-time "
+                        "engine telemetry before producing conclusions."
+                    ),
+                    tools=tools,
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                        maximum_remote_calls=6
+                    ),
+                    temperature=0.1,
+                ),
+            )
+            inspection_notes = getattr(tool_resp, "text", None) or "Tool inspection completed."
+            schema_prompt = (
+                f"{user_prompt}\n\n"
+                f"LIVE TOOL INSPECTION FINDINGS:\n{inspection_notes}\n\n"
+                "Return a single JSON object strictly matching the requested schema. "
+                "Do not invent IDs, coordinates, or stock numbers outside the inspected tool data."
+            )
+        else:
+            schema_prompt = user_prompt
+
+        structured_resp = self._client.models.generate_content(
+            model=candidate_model,
+            contents=schema_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                response_schema=output_schema,
+                temperature=0.1,
+            ),
+        )
+        return self._parse_structured_response(structured_resp, output_schema)
+
+    def run_structured_agent_detailed(
+        self,
+        *,
+        model_name: str,
+        system_instruction: str,
+        user_prompt: str,
+        tools: list[Callable[..., Any]],
+        output_schema: type[T],
+        fallback_fn: Callable[[], T],
+        force_fallback: bool = False,
+    ) -> AgentRunResult[T]:
+        """Run an agent via Gemini with timeout, backoff retries, and deterministic fallback."""
+        start_ns = time.perf_counter_ns()
+
+        if force_fallback:
+            result = fallback_fn()
+            latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+            return AgentRunResult(
+                output=result,
+                execution_mode="fallback",
+                latency_ms=latency_ms,
+                model_used=model_name,
+                fallback_reason="Deterministic mode requested",
+            )
+
+        if self._client is None:
+            result = fallback_fn()
+            latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+            return AgentRunResult(
+                output=result,
+                execution_mode="fallback",
+                latency_ms=latency_ms,
+                model_used=model_name,
+                fallback_reason="GEMINI_API_KEY not configured",
+            )
+
+        last_exc: Exception | None = None
+        for candidate_model in self._candidate_models(model_name):
+            for attempt in range(self.max_retries + 1):
+                try:
+                    validated = self._invoke_model_once(
+                        candidate_model=candidate_model,
+                        system_instruction=system_instruction,
+                        user_prompt=user_prompt,
+                        tools=tools,
+                        output_schema=output_schema,
+                    )
+                    latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+                    return AgentRunResult(
+                        output=validated,
+                        execution_mode="gemini",
+                        latency_ms=latency_ms,
+                        model_used=candidate_model,
+                        fallback_reason=None,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    if _is_transient_rate_or_capacity_error(exc) and attempt < self.max_retries:
+                        delay = self.retry_backoff_base_seconds * (2**attempt)
+                        if delay > 0:
+                            time.sleep(delay)
+                        continue
+                    if _is_model_unavailable_error(exc) or _is_transient_rate_or_capacity_error(exc):
+                        break
+                    # Non-retryable (timeout, malformed JSON, schema validation error, auth)
+                    break
+
+            if last_exc is not None and not (
+                _is_model_unavailable_error(last_exc)
+                or _is_transient_rate_or_capacity_error(last_exc)
+            ):
+                break
+
+        reason = _classify_fallback_reason(last_exc)
+        logger.warning(
+            "Gemini execution fell back to deterministic solver for %s (%s): %s",
+            output_schema.__name__,
+            model_name,
+            reason,
+        )
+        result = fallback_fn()
+        latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+        return AgentRunResult(
+            output=result,
+            execution_mode="fallback",
+            latency_ms=latency_ms,
+            model_used=model_name,
+            fallback_reason=reason,
+        )
 
     def run_structured_agent(
         self,
@@ -49,101 +286,14 @@ class GeminiAgentRunner:
         fallback_fn: Callable[[], T],
         force_fallback: bool = False,
     ) -> tuple[T, str, int]:
-        """Run a Gemini agent using Function Calling + Structured Output, or fallback safely.
-
-        Returns:
-            (validated_output, execution_mode, latency_ms)
-        """
-        start_ns = time.perf_counter_ns()
-        self.last_model_used = model_name
-
-        if force_fallback or self._client is None:
-            result = fallback_fn()
-            latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-            return result, "fallback", latency_ms
-
-        last_exc: Exception | None = None
-        for candidate_model in self._candidate_models(model_name):
-            try:
-                # Phase 1: Function Calling to inspect live SimulationEngine state
-                if tools:
-                    tool_resp = self._client.models.generate_content(
-                        model=candidate_model,
-                        contents=user_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=(
-                                f"{system_instruction}\n"
-                                "Always call the provided inspection tools first to inspect real-time "
-                                "engine telemetry before producing conclusions."
-                            ),
-                            tools=tools,
-                            automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                                maximum_remote_calls=6
-                            ),
-                            temperature=0.1,
-                        ),
-                    )
-                else:
-                    tool_resp = self._client.models.generate_content(
-                        model=candidate_model,
-                        contents=user_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system_instruction,
-                            temperature=0.1,
-                        ),
-                    )
-                inspection_notes = tool_resp.text or "Tool inspection completed."
-
-                # Phase 2: Structured Output synthesis strictly conforming to Pydantic schema
-                schema_prompt = (
-                    f"{user_prompt}\n\n"
-                    f"LIVE TOOL INSPECTION FINDINGS:\n{inspection_notes}\n\n"
-                    "Return a single JSON object strictly matching the requested schema. "
-                    "Do not invent IDs, coordinates, or stock numbers outside the inspected tool data."
-                )
-                structured_resp = self._client.models.generate_content(
-                    model=candidate_model,
-                    contents=schema_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        response_mime_type="application/json",
-                        response_schema=output_schema,
-                        temperature=0.1,
-                    ),
-                )
-
-                parsed = getattr(structured_resp, "parsed", None)
-                if isinstance(parsed, output_schema):
-                    validated = parsed
-                elif structured_resp.text:
-                    validated = output_schema.model_validate_json(structured_resp.text)
-                else:
-                    raise ValueError("Empty structured response from Gemini model.")
-
-                self.last_model_used = candidate_model
-                latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-                return validated, "gemini", latency_ms
-
-            except Exception as exc:
-                last_exc = exc
-                err_str = str(exc)
-                # Retry next candidate only when model is unavailable/deprecated/overloaded
-                if any(code in err_str for code in ("404", "NOT_FOUND", "503", "UNAVAILABLE")):
-                    logger.info(
-                        "Model %s unavailable for %s (%s); trying next compatible Gemini model.",
-                        candidate_model,
-                        output_schema.__name__,
-                        err_str[:120],
-                    )
-                    continue
-                break
-
-        logger.warning(
-            "Gemini execution fell back to deterministic solver for %s (%s): %s",
-            output_schema.__name__,
-            model_name,
-            last_exc,
+        """Compatibility wrapper returning (validated_output, execution_mode, latency_ms)."""
+        res = self.run_structured_agent_detailed(
+            model_name=model_name,
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            tools=tools,
+            output_schema=output_schema,
+            fallback_fn=fallback_fn,
+            force_fallback=force_fallback,
         )
-        result = fallback_fn()
-        latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
-        return result, "fallback", latency_ms
+        return res.output, res.execution_mode, res.latency_ms

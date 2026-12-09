@@ -174,6 +174,8 @@ class SwarmCycleResponse(BaseModel):
     trigger_reason: str
     execution_mode: Literal["gemini", "fallback", "hybrid"]
     total_latency_ms: int = Field(ge=0)
+    parallel_stage_ms: int = Field(default=0, ge=0)
+    cache_hit: bool = False
     agent_traces: list[AgentTraceStep]
     dispatches: list[DispatchOrder]
     coordinator_rationale: str

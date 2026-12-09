@@ -9,11 +9,31 @@ from pydantic import BaseModel, Field
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
+from backend.api.rate_limiter import SlidingWindowRateLimiter
 from backend.config import get_settings
 from backend.engine.models import DispatchOrder, DisruptionType, WorldSnapshot
 from backend.engine.simulator import SimulationEngine
 
 router = APIRouter(prefix="/api", tags=["AegisSwarm"])
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    limiter: SlidingWindowRateLimiter | None = getattr(
+        request.app.state, "rate_limiter", None
+    )
+    if limiter is None:
+        return
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = limiter.allow(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Rate limit exceeded: max {limiter.max_requests} swarm/disruption requests "
+                f"per minute. Retry in {retry_after}s."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 class HealthResponse(BaseModel):
@@ -107,6 +127,7 @@ def run_swarm_dispatch(
     payload: DispatchRequest = Body(default_factory=DispatchRequest),
 ) -> SwarmCycleResponse:
     """Execute the 5-agent swarm pipeline and dispatch/reroute relief fleet."""
+    _enforce_rate_limit(request)
     orchestrator = _get_orchestrator(request)
     result = orchestrator.run_swarm_cycle(
         trigger_reason=payload.trigger_reason,
@@ -122,6 +143,7 @@ def simulate_disruption(
     payload: DisruptionRequest,
 ) -> DisruptionResponse:
     """Mutate world state with a real-time disruption and trigger the AI Swarm."""
+    _enforce_rate_limit(request)
     engine = _get_engine(request)
     orchestrator = _get_orchestrator(request)
 
@@ -142,7 +164,9 @@ def simulate_disruption(
 def reset_simulation(request: Request) -> StateResponse:
     """Reset the simulation back to its deterministic Hyderabad baseline."""
     engine = _get_engine(request)
+    orchestrator = _get_orchestrator(request)
     snapshot = engine.reset()
+    orchestrator.clear_cache()
     request.app.state.last_swarm = None
     return StateResponse(snapshot=snapshot, last_swarm=None)
 

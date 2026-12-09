@@ -28,6 +28,9 @@ class Settings(BaseModel):
     gemini_api_key: str = Field(default="")
     gemini_flash_model: str = Field(default="gemini-2.5-flash")
     gemini_pro_model: str = Field(default="gemini-2.5-pro")
+    gemini_fallback_models: list[str] = Field(default_factory=list)
+    gemini_timeout_seconds: float = Field(default=25.0)
+    swarm_cache_ttl_seconds: float = Field(default=10.0)
     app_env: str = Field(default="development")
     log_level: str = Field(default="INFO")
     cors_origins: list[str] = Field(
@@ -38,7 +41,11 @@ class Settings(BaseModel):
             "http://127.0.0.1:4173",
         ]
     )
-    gemini_timeout_seconds: float = Field(default=25.0)
+    rate_limit_per_minute: int = Field(default=6, ge=1)
+    auto_monitor_enabled: bool = Field(default=True)
+    auto_monitor_interval_seconds: float = Field(default=10.0, ge=1.0)
+    weather_source: str = Field(default="auto")
+    admin_api_key: str = Field(default="")
 
     @property
     def gemini_enabled(self) -> bool:
@@ -55,14 +62,26 @@ def get_settings() -> Settings:
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
     )
     origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    raw_fallbacks = os.getenv("GEMINI_FALLBACK_MODELS", "")
+    fallback_models = [m.strip() for m in raw_fallbacks.split(",") if m.strip()]
     return Settings(
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_flash_model=os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash").strip()
         or "gemini-2.5-flash",
         gemini_pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro").strip()
         or "gemini-2.5-pro",
+        gemini_fallback_models=fallback_models,
+        gemini_timeout_seconds=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "25.0")),
+        swarm_cache_ttl_seconds=float(os.getenv("SWARM_CACHE_TTL_SECONDS", "10.0")),
         app_env=os.getenv("APP_ENV", "development").strip() or "development",
         log_level=os.getenv("LOG_LEVEL", "INFO").strip() or "INFO",
         cors_origins=origins,
-        gemini_timeout_seconds=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "25.0")),
+        rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "6")),
+        auto_monitor_enabled=os.getenv("AUTO_MONITOR_ENABLED", "true").strip().lower()
+        not in {"0", "false", "no", "off"},
+        auto_monitor_interval_seconds=float(
+            os.getenv("AUTO_MONITOR_INTERVAL_SECONDS", "10.0")
+        ),
+        weather_source=os.getenv("WEATHER_SOURCE", "auto").strip().lower() or "auto",
+        admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
     )

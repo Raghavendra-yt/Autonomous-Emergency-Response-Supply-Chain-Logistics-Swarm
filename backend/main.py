@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.agents.orchestrator import SwarmOrchestrator
+from backend.api.rate_limiter import SlidingWindowRateLimiter
 from backend.api.routes import router as api_router
 from backend.config import get_settings
 from backend.engine.simulator import SimulationEngine
@@ -43,6 +44,9 @@ def create_app() -> FastAPI:
 
     app.state.engine = engine
     app.state.orchestrator = orchestrator
+    app.state.rate_limiter = SlidingWindowRateLimiter(
+        max_requests_per_minute=settings.rate_limit_per_minute
+    )
     app.state.last_swarm = None
 
     app.include_router(api_router)

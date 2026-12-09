@@ -362,7 +362,7 @@ def test_gemini_runner_handles_structured_output_and_rate_limit_fallback() -> No
     from backend.config import Settings
 
     settings = Settings(gemini_api_key="test-key-123")
-    runner = GeminiAgentRunner(settings=settings)
+    runner = GeminiAgentRunner(settings=settings, retry_backoff_base_seconds=0.0)
 
     mock_sentinel = SentinelOutput(
         hazard_zones=[],
@@ -372,7 +372,10 @@ def test_gemini_runner_handles_structured_output_and_rate_limit_fallback() -> No
         advisory_summary="Mock Gemini structured sentinel check.",
     )
 
-    # 1. Mocked live Gemini path (Function Calling turn -> Structured Output turn)
+    def dummy_tool() -> dict[str, int]:
+        return {"severity": 4}
+
+    # 1. Mocked live Gemini path (combined call unsupported -> 2-phase Function Calling -> Structured Output)
     tool_turn_resp = MagicMock()
     tool_turn_resp.text = "Weather is 4/10; all roads open."
     structured_turn_resp = MagicMock()
@@ -380,14 +383,18 @@ def test_gemini_runner_handles_structured_output_and_rate_limit_fallback() -> No
     structured_turn_resp.text = mock_sentinel.model_dump_json()
 
     mock_client = MagicMock()
-    mock_client.models.generate_content.side_effect = [tool_turn_resp, structured_turn_resp]
+    mock_client.models.generate_content.side_effect = [
+        RuntimeError("400 INVALID_ARGUMENT: unsupported"),
+        tool_turn_resp,
+        structured_turn_resp,
+    ]
     runner._client = mock_client
 
     out, mode, _ = runner.run_structured_agent(
         model_name="gemini-2.5-flash",
         system_instruction="Test",
         user_prompt="Check weather",
-        tools=[],
+        tools=[dummy_tool],
         output_schema=SentinelOutput,
         fallback_fn=lambda: SentinelOutput(
             hazard_zones=[],
@@ -399,6 +406,19 @@ def test_gemini_runner_handles_structured_output_and_rate_limit_fallback() -> No
     )
     assert mode == "gemini"
     assert out.advisory_summary == "Mock Gemini structured sentinel check."
+
+    # 1b. Mocked single-call combined tools + structured output path
+    mock_client.models.generate_content.side_effect = [structured_turn_resp]
+    out_single, mode_single, _ = runner.run_structured_agent(
+        model_name="gemini-2.5-flash",
+        system_instruction="Test",
+        user_prompt="Check weather",
+        tools=[dummy_tool],
+        output_schema=SentinelOutput,
+        fallback_fn=lambda: mock_sentinel,
+    )
+    assert mode_single == "gemini"
+    assert out_single.weather_severity_score == 4
 
     # 2. Simulated 429 rate-limit error triggers seamless fallback without crashing
     mock_client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
@@ -514,5 +534,149 @@ def test_approval_stock_reserve_commit_release_and_safe_copies() -> None:
     )
     assert veh_after["status"] == VehicleStatus.IDLE.value
     assert veh_after["current_load_kg"] == 0.0
+
+
+def test_gemini_runner_timeout_retries_malformed_json_and_schema_failures() -> None:
+    """Verify timeout, 429/503 exponential retries, malformed JSON, and schema failures all fall back cleanly."""
+    from unittest.mock import MagicMock, patch
+
+    from backend.agents.gemini_runner import GeminiAgentRunner
+    from backend.config import Settings
+
+    settings = Settings(
+        gemini_api_key="test-key-123",
+        gemini_flash_model="gemini-2.5-flash",
+        gemini_fallback_models=[],
+        gemini_timeout_seconds=12.5,
+    )
+    runner = GeminiAgentRunner(
+        settings=settings, retry_backoff_base_seconds=0.01, max_retries=2
+    )
+    assert runner._client is not None
+
+    def make_fallback() -> SentinelOutput:
+        return SentinelOutput(
+            hazard_zones=[],
+            weather_severity_score=3,
+            blocked_edge_ids=[],
+            flooded_edge_ids=[],
+            advisory_summary="Safe deterministic fallback.",
+        )
+
+    mock_client = MagicMock()
+    runner._client = mock_client
+
+    # 1. Timeout error -> immediate fallback with timeout reason
+    mock_client.models.generate_content.side_effect = TimeoutError("Read timed out")
+    res_timeout = runner.run_structured_agent_detailed(
+        model_name="gemini-2.5-flash",
+        system_instruction="Test",
+        user_prompt="Check",
+        tools=[],
+        output_schema=SentinelOutput,
+        fallback_fn=make_fallback,
+    )
+    assert res_timeout.execution_mode == "fallback"
+    assert res_timeout.fallback_reason is not None
+    assert "timed out" in res_timeout.fallback_reason.lower()
+
+    # 2. HTTP 429 -> retries twice (3 attempts total) with exponential backoff then falls back
+    mock_client.models.generate_content.reset_mock()
+    mock_client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+    with patch("backend.agents.gemini_runner.time.sleep") as mock_sleep:
+        res_429 = runner.run_structured_agent_detailed(
+            model_name="gemini-2.5-flash",
+            system_instruction="Test",
+            user_prompt="Check",
+            tools=[],
+            output_schema=SentinelOutput,
+            fallback_fn=make_fallback,
+        )
+    assert res_429.execution_mode == "fallback"
+    assert mock_client.models.generate_content.call_count == 3
+    assert mock_sleep.call_count == 2
+    assert res_429.fallback_reason is not None and "429" in res_429.fallback_reason
+
+    # 3. HTTP 503 -> retries twice (3 attempts total) then falls back
+    mock_client.models.generate_content.reset_mock()
+    mock_client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
+    with patch("backend.agents.gemini_runner.time.sleep") as mock_sleep_503:
+        res_503 = runner.run_structured_agent_detailed(
+            model_name="gemini-2.5-flash",
+            system_instruction="Test",
+            user_prompt="Check",
+            tools=[],
+            output_schema=SentinelOutput,
+            fallback_fn=make_fallback,
+        )
+    assert res_503.execution_mode == "fallback"
+    assert mock_client.models.generate_content.call_count == 3
+    assert mock_sleep_503.call_count == 2
+    assert res_503.fallback_reason is not None and "503" in res_503.fallback_reason
+
+    # 4. Malformed JSON -> valid fallback with diagnostic reason
+    bad_json_resp = MagicMock()
+    bad_json_resp.parsed = None
+    bad_json_resp.text = "{not-valid-json"
+    mock_client.models.generate_content.side_effect = [bad_json_resp]
+    res_json = runner.run_structured_agent_detailed(
+        model_name="gemini-2.5-flash",
+        system_instruction="Test",
+        user_prompt="Check",
+        tools=[],
+        output_schema=SentinelOutput,
+        fallback_fn=make_fallback,
+    )
+    assert res_json.execution_mode == "fallback"
+    assert res_json.output.advisory_summary == "Safe deterministic fallback."
+    assert res_json.fallback_reason is not None
+
+    # 5. Schema validation failure -> valid fallback with diagnostic reason
+    wrong_schema_resp = MagicMock()
+    wrong_schema_resp.parsed = None
+    wrong_schema_resp.text = '{"weather_severity_score": 999}'
+    mock_client.models.generate_content.side_effect = [wrong_schema_resp]
+    res_schema = runner.run_structured_agent_detailed(
+        model_name="gemini-2.5-flash",
+        system_instruction="Test",
+        user_prompt="Check",
+        tools=[],
+        output_schema=SentinelOutput,
+        fallback_fn=make_fallback,
+    )
+    assert res_schema.execution_mode == "fallback"
+    assert res_schema.fallback_reason is not None
+    assert "validation" in res_schema.fallback_reason.lower()
+
+
+def test_orchestrator_cache_and_api_rate_limiter() -> None:
+    """Verify 10s world-state cache hits on unchanged state and HTTP 429 rate limiting."""
+    from backend.api.rate_limiter import SlidingWindowRateLimiter
+    from backend.config import Settings
+
+    engine = SimulationEngine()
+    # Mark all camps fulfilled so the first cycle leaves world state identical
+    for camp in engine.camps:
+        camp.fulfilled = camp.demands.model_copy()
+    orch = SwarmOrchestrator(
+        engine=engine,
+        settings=Settings(swarm_cache_ttl_seconds=10.0),
+    )
+    first = orch.run_swarm_cycle(trigger_reason="Cache check", force_fallback=True)
+    second = orch.run_swarm_cycle(trigger_reason="Cache check", force_fallback=True)
+    assert first.cache_hit is False
+    assert second.cache_hit is True
+    assert first.parallel_stage_ms >= 1
+
+    # Verify HTTP 429 enforcement after RATE_LIMIT_PER_MINUTE requests
+    app = create_app()
+    app.state.rate_limiter = SlidingWindowRateLimiter(max_requests_per_minute=2)
+    client = TestClient(app)
+    assert client.post("/api/swarm/dispatch", json={"force_fallback": True}).status_code == 200
+    assert client.post("/api/swarm/dispatch", json={"force_fallback": True}).status_code == 200
+    blocked = client.post("/api/swarm/dispatch", json={"force_fallback": True})
+    assert blocked.status_code == 429
+    assert "rate limit" in blocked.json()["detail"].lower()
+
 
 

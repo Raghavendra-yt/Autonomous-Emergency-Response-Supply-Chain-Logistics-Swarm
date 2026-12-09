@@ -252,12 +252,20 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
 
 def solve_fleet_fallback(
     engine: SimulationEngine,
-    inventory_output: InventoryOutput,
+    inventory_output: InventoryOutput | None = None,
 ) -> FleetOutput:
     """Rank all 6 vehicles by operational availability, payload capacity, and depot proximity."""
     snap = engine.get_snapshot()
-    needed_depots = {a.depot_id for a in inventory_output.allocations}
-    priority_camps = [a.camp_id for a in inventory_output.allocations]
+    if inventory_output is not None:
+        needed_depots = {a.depot_id for a in inventory_output.allocations}
+        priority_camps = [a.camp_id for a in inventory_output.allocations]
+    else:
+        needed_depots = {d.id for d in snap.depots if d.inventory.total_units() > 0}
+        priority_camps = [
+            c.id
+            for c in sorted(snap.camps, key=lambda c: _SEVERITY_RANK[c.severity])
+            if c.remaining_demands().total_units() > 0
+        ]
 
     ranked: list[VehicleReadiness] = []
     available_count = 0
@@ -278,10 +286,13 @@ def solve_fleet_fallback(
             score = 84.0 + min(10.0, vehicle.max_payload_kg / 700.0)
             if vehicle.assigned_depot in needed_depots:
                 score += 4.0
-                for alloc in inventory_output.allocations:
-                    if alloc.depot_id == vehicle.assigned_depot:
-                        rec_camp = alloc.camp_id
-                        break
+                if inventory_output is not None:
+                    for alloc in inventory_output.allocations:
+                        if alloc.depot_id == vehicle.assigned_depot:
+                            rec_camp = alloc.camp_id
+                            break
+                elif priority_camps:
+                    rec_camp = priority_camps[0]
             elif priority_camps:
                 rec_camp = priority_camps[0]
             note = f"Ready at {vehicle.assigned_depot} with {vehicle.max_payload_kg:.0f} kg payload & {vehicle.fuel_range_km:.0f} km range."
