@@ -23,6 +23,7 @@ from backend.engine.models import (
     CampSeverity,
     DispatchApprovalStatus,
     ProcurementStatus,
+    ReliefCamp,
     RoadStatus,
     RouteOption,
     Supplier,
@@ -166,16 +167,18 @@ def solve_inventory_fallback(
             continue
 
         # Sort depots by safe road ETA (fallback to great-circle distance)
-        def depot_rank_key(depot_id: str) -> tuple[int, float]:
+        def depot_rank_key(
+            depot_id: str, target_camp: ReliefCamp = camp
+        ) -> tuple[int, float]:
             d = depot_map[depot_id]
             route = graph.find_safe_route(
                 d.node_id,
-                camp.node_id,
+                target_camp.node_id,
                 weather_severity=snap.weather.severity_score,
             )
             if route is not None:
                 return (0, route.eta_minutes)
-            return (1, haversine_km(d.lat, d.lng, camp.lat, camp.lng))
+            return (1, haversine_km(d.lat, d.lng, target_camp.lat, target_camp.lng))
 
         ranked_depots = sorted(virtual_stock.keys(), key=depot_rank_key)
         original_rem = dict(rem)
@@ -550,7 +553,7 @@ def solve_routing_fallback(
                 break
 
         vehicle = ready_vehicles.pop(chosen_idx)
-        start_node = depot.node_id if vehicle.current_node_id == depot.node_id else depot.node_id
+        start_node = depot.node_id
         primary, backup = graph.find_primary_and_backup_routes(
             start_node=start_node,
             end_node=camp.node_id,

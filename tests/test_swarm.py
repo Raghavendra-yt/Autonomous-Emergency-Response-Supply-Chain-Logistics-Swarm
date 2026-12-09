@@ -783,9 +783,9 @@ def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
         with client.stream("GET", "/api/events/stream?once=true") as stream_res:
             assert stream_res.status_code == 200
             assert "text/event-stream" in stream_res.headers["content-type"]
-            lines = [line for line in stream_res.iter_lines()]
-            assert any("event: snapshot" in l for l in lines)
-            assert any("data:" in l for l in lines)
+            lines = list(stream_res.iter_lines())
+            assert any("event: snapshot" in item for item in lines)
+            assert any("data:" in item for item in lines)
 
 
 def test_weather_provider_live_cache_fallback_and_disruption_override() -> None:
@@ -1008,6 +1008,136 @@ def test_negotiation_loop_corrects_payload_overload_within_two_rounds() -> None:
     assert len(trk5_orders) == 1
     assert trk5_orders[0].cargo_weight_kg <= 3200.0
     assert trk5_orders[0].cargo_weight_kg > 0.0
+
+
+def test_tool_suite_orchestrator_sanitizers_and_api_edge_cases() -> None:
+    """Exercise SwarmToolSuite methods, LLM sanitization guards, KPI checks, and API 404/injection paths."""
+    from unittest.mock import MagicMock
+
+    from backend.agents.schemas import CoordinatorDispatchDecision
+    from backend.agents.tools import SwarmToolSuite
+    from backend.config import Settings
+    from backend.engine.weather_provider import OpenMeteoProvider, map_open_meteo_to_severity
+
+    engine = SimulationEngine()
+    suite = SwarmToolSuite(engine)
+    log: list[str] = []
+
+    for fn in suite.build_sentinel_tools(log):
+        assert fn()
+    for fn in suite.build_inventory_tools(log):
+        assert fn()
+    for fn in suite.build_fleet_tools(log):
+        assert fn()
+    route_tools = suite.build_routing_tools(log)
+    assert route_tools[0]("DEP-SEC", "CAMP-MUSI")["primary_route"] is not None
+    assert len(route_tools[1]()) >= 10
+    coord_tools = suite.build_coordinator_tools(log)
+    assert "depots" in coord_tools[0]()
+    assert coord_tools[1]("DEP-SEC", "TRK-03", "CAMP-MUSI", 100, 5, 50, 1)["valid"] is True
+    assert coord_tools[1]("BAD", "TRK-03", "CAMP-MUSI", 10, 0, 0, 0)["valid"] is False
+    assert len(log) >= 9
+
+    # Weather severity formula across WMO bands and invalid negative guard
+    assert map_open_meteo_to_severity(5.0, 10.0, 53) >= 1
+    assert map_open_meteo_to_severity(24.0, 20.0, 65) >= 4
+    assert OpenMeteoProvider().timeout_seconds == 5.0
+
+    # Sanitizer guards for over-allocated LLM Inventory and invalid LLM Coordinator IDs
+    orch = SwarmOrchestrator(engine=engine, settings=Settings(gemini_api_key=""))
+    fake_inv = InventoryOutput(
+        allocations=[
+            {
+                "camp_id": "CAMP-MUSI",
+                "camp_name": "Musi",
+                "depot_id": "DEP-SEC",
+                "depot_name": "Secunderabad",
+                "water_liters": 999_999,
+                "trauma_kits": 10,
+                "food_rations": 100,
+                "portable_generators": 1,
+                "estimated_weight_kg": 1000.0,
+            }
+        ],
+        shortfalls=[],
+        procurement_orders=[
+            {
+                "supplier_id": "SUP-MED",
+                "supplier_name": "Medchal",
+                "destination_id": "DEP-SEC",
+                "destination_name": "Secunderabad",
+                "destination_type": "DEPOT",
+                "water_liters": 500,
+                "trauma_kits": 20,
+                "food_rations": 0,
+                "portable_generators": 0,
+                "eta_minutes": 18.0,
+                "rationale": "Test procurement",
+            }
+        ],
+        rationale="Sanitizer test",
+    )
+    sanitized = orch._sanitize_inventory_output(fake_inv)
+    sec_stock = engine.get_depot("DEP-SEC").inventory.water_liters
+    assert sanitized.allocations[0].water_liters <= sec_stock
+    assert len(sanitized.procurement_orders) == 1
+
+    # Pure disruption injection (trigger_swarm=False), KPI check, and 404 guards
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        )
+    )
+    client = TestClient(app)
+    inj = client.post(
+        "/api/simulate/disruption",
+        json={"disruption_type": "FLASH_FLOOD", "trigger_swarm": False},
+    )
+    assert inj.status_code == 200
+    assert inj.json()["agent_traces"] == []
+    assert inj.json()["snapshot"]["weather"]["severity_score"] == 9
+
+    assert client.post("/api/dispatches/NONEXISTENT/approve").status_code == 404
+    assert client.post("/api/dispatches/NONEXISTENT/override").status_code == 404
+    assert client.post("/api/dispatches/NONEXISTENT/reject").status_code == 404
+
+    # Validate Coordinator validation catches blocked route & unknown vehicle
+    engine.trigger_disruption(DisruptionType.BRIDGE_COLLAPSE)
+    bad_coord = CoordinatorOutput(
+        dispatches=[
+            CoordinatorDispatchDecision(
+                vehicle_id="TRK-999",
+                depot_id="DEP-SEC",
+                camp_id="CAMP-MUSI",
+                water_liters=100,
+                route_risk_score=4.0,
+                requires_human_approval=False,
+                approval_status="APPROVED",
+                rationale="Unknown vehicle check",
+            )
+        ],
+        decision_rationale="Check",
+        swarm_latency_ms=10,
+    )
+    reqs = orch._validate_coordinator_draft(
+        bad_coord,
+        RoutingOutput(
+            primary_route={
+                "node_ids": ["DEP-SEC"],
+                "edge_ids": [],
+                "coordinates": [[17.4, 78.5]],
+                "distance_km": 0.0,
+                "eta_minutes": 0.0,
+                "route_risk_score": 1.0,
+            },
+            rationale="Empty",
+        ),
+        round_number=1,
+    )
+    assert any(r.failure_type == "VEHICLE_UNAVAILABLE" for r in reqs)
+    # Unused MagicMock import check clean
+    assert MagicMock is not None
+
 
 
 

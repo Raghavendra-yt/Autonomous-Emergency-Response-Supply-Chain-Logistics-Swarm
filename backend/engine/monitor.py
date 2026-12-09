@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
@@ -66,19 +68,13 @@ class EventBroadcaster:
 
             def _enqueue(q: asyncio.Queue[dict[str, Any]] = queue, msg: dict[str, Any] = message) -> None:
                 if q.full():
-                    try:
+                    with contextlib.suppress(asyncio.QueueEmpty):
                         q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                try:
+                with contextlib.suppress(asyncio.QueueFull):
                     q.put_nowait(msg)
-                except asyncio.QueueFull:
-                    pass
 
-            try:
+            with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(_enqueue)
-            except RuntimeError:
-                pass
 
 
 class AutonomousMonitor:
@@ -210,7 +206,7 @@ class AutonomousMonitor:
 
     async def run_tick(self) -> SwarmCycleResponse | None:
         """Run one monitor cycle: refresh weather, advance fleet, evaluate triggers."""
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         self.last_check_at = now_iso
 
         if self.weather_refresher is not None:
@@ -297,10 +293,8 @@ class AutonomousMonitor:
         self._running = False
         if self._task is not None and not self._task.done():
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
         self._task = None
 
     def set_enabled(self, enabled: bool | None = None) -> dict[str, Any]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from typing import Iterable
+from collections.abc import Iterable
 
 from backend.engine.models import RoadEdge, RoadNode, RoadStatus, RouteOption
 

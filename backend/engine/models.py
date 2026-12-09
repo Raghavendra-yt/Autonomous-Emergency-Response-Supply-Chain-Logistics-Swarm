@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -70,7 +70,7 @@ class Depot(BaseModel):
     initial_inventory: SupplyBundle
 
 
-class VehicleStatus(str, Enum):
+class VehicleStatus(StrEnum):
     """Operational lifecycle state for relief fleet vehicles."""
 
     IDLE = "IDLE"
@@ -103,13 +103,13 @@ class Vehicle(BaseModel):
     progress_pct: float = Field(default=0.0, ge=0.0, le=100.0)
 
     @model_validator(mode="after")
-    def sync_position(self) -> "Vehicle":
+    def sync_position(self) -> Vehicle:
         """Ensure position [lat, lng] stays synchronized with lat/lng fields."""
         self.position = [round(self.lat, 6), round(self.lng, 6)]
         return self
 
 
-class CampSeverity(str, Enum):
+class CampSeverity(StrEnum):
     """Triage severity priority for disaster relief camps."""
 
     CRITICAL = "CRITICAL"
@@ -145,7 +145,7 @@ class ReliefCamp(BaseModel):
         )
 
 
-class RoadStatus(str, Enum):
+class RoadStatus(StrEnum):
     """Passability state for road network segments."""
 
     OPEN = "OPEN"
@@ -191,7 +191,7 @@ class WeatherTelemetry(BaseModel):
     source: Literal["LIVE", "SIMULATED"] = "SIMULATED"
 
 
-class DisruptionType(str, Enum):
+class DisruptionType(StrEnum):
     """Supported one-click live emergency triggers."""
 
     FLASH_FLOOD = "FLASH_FLOOD"
@@ -199,7 +199,7 @@ class DisruptionType(str, Enum):
     CAMP_SURGE_AND_STOCKOUT = "CAMP_SURGE_AND_STOCKOUT"
 
 
-class DispatchApprovalStatus(str, Enum):
+class DispatchApprovalStatus(StrEnum):
     """Human-in-the-loop governance status for generated dispatches."""
 
     APPROVED = "APPROVED"
@@ -258,7 +258,7 @@ class Supplier(BaseModel):
     reliability: float = Field(ge=0.0, le=1.0)
 
 
-class ProcurementStatus(str, Enum):
+class ProcurementStatus(StrEnum):
     """Lifecycle status for supplier procurement orders."""
 
     PLACED = "PLACED"

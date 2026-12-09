@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from backend.engine.models import (
     CampSeverity,
@@ -1004,7 +1004,7 @@ def build_seed_camps() -> list[ReliefCamp]:
 def build_seed_vehicles(nodes: list[RoadNode]) -> tuple[list[Vehicle], list[DispatchOrder]]:
     """Create the 6 relief fleet vehicles (TRK-01 to TRK-06) and active baseline orders."""
     node_map = {n.id: n for n in nodes}
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     trk1_cargo = SupplyBundle(
         water_liters=1200,

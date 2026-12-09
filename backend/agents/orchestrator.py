@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from backend.agents.fallback_solvers import (
@@ -204,7 +204,7 @@ class SwarmOrchestrator:
         """Materialize and apply inventory agent procurement plans in the SimulationEngine."""
         if not inv_out.procurement_orders:
             return []
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         orders: list[ProcurementOrder] = []
         for idx, plan in enumerate(inv_out.procurement_orders, start=1):
             items = SupplyBundle(
@@ -320,7 +320,7 @@ class SwarmOrchestrator:
         camp_map = {c.id: c for c in snap.camps}
         plan_by_vehicle = {p.vehicle_id: p for p in routing.route_plans}
         graph = self.engine.get_graph()
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
 
         orders: list[DispatchOrder] = []
         for idx, dec in enumerate(coordinator.dispatches, start=1):
@@ -1075,7 +1075,7 @@ class SwarmOrchestrator:
 
         response = SwarmCycleResponse(
             swarm_id=f"SWARM-{uuid.uuid4().hex[:8].upper()}",
-            timestamp=datetime.now(timezone.utc).isoformat(),
+            timestamp=datetime.now(UTC).isoformat(),
             trigger_reason=trigger_reason,
             execution_mode=overall_mode,
             total_latency_ms=total_latency_ms,

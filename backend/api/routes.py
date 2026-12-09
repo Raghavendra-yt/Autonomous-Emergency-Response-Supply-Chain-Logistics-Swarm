@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -190,10 +191,11 @@ def get_monitor_status(request: Request) -> dict[str, Any]:
 @router.post("/monitor/toggle")
 def toggle_monitor(
     request: Request,
-    payload: MonitorToggleRequest = Body(default_factory=MonitorToggleRequest),
+    payload: MonitorToggleRequest | None = None,
 ) -> dict[str, Any]:
     """Enable, disable, or toggle the AutonomousMonitor trigger loop."""
-    return _get_monitor(request).set_enabled(payload.enabled)
+    req = payload or MonitorToggleRequest()
+    return _get_monitor(request).set_enabled(req.enabled)
 
 
 @router.get("/events/stream")
@@ -224,7 +226,7 @@ async def stream_events(request: Request, once: bool = False) -> StreamingRespon
                 try:
                     msg = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"event: {msg['event']}\ndata: {json.dumps(msg['data'])}\n\n"
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield ": keepalive\n\n"
         finally:
             await broadcaster.unsubscribe(queue)
@@ -243,17 +245,18 @@ async def stream_events(request: Request, once: bool = False) -> StreamingRespon
 @router.post("/swarm/dispatch", response_model=SwarmCycleResponse)
 def run_swarm_dispatch(
     request: Request,
-    payload: DispatchRequest = Body(default_factory=DispatchRequest),
+    payload: DispatchRequest | None = None,
 ) -> SwarmCycleResponse:
     """Execute the 5-agent swarm pipeline and dispatch/reroute relief fleet."""
     _enforce_rate_limit(request)
+    req = payload or DispatchRequest()
     orchestrator = _get_orchestrator(request)
     monitor = _get_monitor(request)
     broadcaster = _get_broadcaster(request)
 
     result = orchestrator.run_swarm_cycle(
-        trigger_reason=payload.trigger_reason,
-        force_fallback=payload.force_fallback,
+        trigger_reason=req.trigger_reason,
+        force_fallback=req.force_fallback,
     )
     request.app.state.last_swarm = result
     monitor.capture_baseline(reset_cooldown=False)
@@ -301,7 +304,7 @@ def simulate_disruption(
     )
     return DisruptionResponse(
         swarm_id=f"PENDING-{uuid.uuid4().hex[:6].upper()}",
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
         trigger_reason=f"Disruption injected ({payload.disruption_type.value}); awaiting Auto-Monitor",
         execution_mode="fallback",
         total_latency_ms=0,
@@ -338,12 +341,13 @@ def reset_simulation(request: Request) -> StateResponse:
 @router.post("/simulate/tick", response_model=StateResponse)
 def advance_simulation_tick(
     request: Request,
-    payload: TickRequest = Body(default_factory=TickRequest),
+    payload: TickRequest | None = None,
 ) -> StateResponse:
     """Advance active EN_ROUTE vehicles smoothly along their assigned routes."""
+    req = payload or TickRequest()
     engine = _get_engine(request)
     monitor = _get_monitor(request)
-    snapshot = engine.advance_fleet_tick(step_pct=payload.step_pct)
+    snapshot = engine.advance_fleet_tick(step_pct=req.step_pct)
     return StateResponse(
         snapshot=snapshot,
         last_swarm=request.app.state.last_swarm,

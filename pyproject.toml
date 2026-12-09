@@ -1,0 +1,31 @@
+[project]
+name = "aegisswarm"
+version = "1.1.0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 105
+exclude = [
+    ".venv",
+    "venv",
+    "frontend",
+    "dist",
+    "build",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["backend", "scripts", "tests"]
+
+[tool.coverage.run]
+source = ["backend"]
+omit = ["*/__init__.py"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

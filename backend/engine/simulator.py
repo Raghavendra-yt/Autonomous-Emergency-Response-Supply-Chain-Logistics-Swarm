@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from backend.engine.graph import RoadGraph
 from backend.engine.models import (
@@ -97,10 +97,10 @@ class SimulationEngine:
             return self.get_snapshot()
 
     def _now_iso(self) -> str:
-        return datetime.now(timezone.utc).isoformat()
+        return datetime.now(UTC).isoformat()
 
     def _append_log(self, message: str) -> None:
-        ts = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+        ts = datetime.now(UTC).strftime("%H:%M:%S UTC")
         self.event_log.insert(0, f"[{ts}] {message}")
         self.event_log = self.event_log[:30]
 
