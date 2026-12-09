@@ -360,4 +360,30 @@ describe('AegisSwarm Command Center Dashboard', () => {
     const escaped = escapeHtml('<img src=x onerror="alert(1)">\'&')
     expect(escaped).toBe('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&#39;&amp;')
   })
+
+  it('exposes complete WAI-ARIA tabpanel wiring and scenario button accessibility labels', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('AegisSwarm')).toBeInTheDocument())
+
+    const requiredButtons = [
+      'Trigger Flash Flood',
+      'Simulate Bridge Blockade',
+      'Trigger Demand Surge',
+      'Reset Simulation',
+      'Run Swarm Cycle',
+      'Advance fleet telemetry',
+    ]
+    for (const label of requiredButtons) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+    }
+
+    const fleetCard = screen.getByLabelText(/Fleet Utilization \(%\): 50%/i)
+    expect(fleetCard).toHaveTextContent('1 / 1 active')
+
+    const dispatchesTab = screen.getByRole('tab', { name: 'Dispatch Governance Tab' })
+    fireEvent.click(dispatchesTab)
+    expect(dispatchesTab).toHaveAttribute('aria-selected', 'true')
+    const activePanel = screen.getByRole('tabpanel')
+    expect(activePanel).toHaveAttribute('aria-labelledby', 'tab-dispatches')
+  })
 })

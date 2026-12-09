@@ -6,6 +6,19 @@ import { DispatchesAndProcurementView } from './swarm/DispatchesAndProcurementVi
 import { HitlApprovalBanner } from './swarm/HitlApprovalBanner'
 import { SwarmTraceView } from './swarm/SwarmTraceView'
 
+/**
+ * Right-hand 5-agent reasoning trace, HITL dispatch approval/override/reject, and depot log panel.
+ *
+ * @param {object} props
+ * @param {object|null} props.snapshot Latest world snapshot.
+ * @param {object|null} props.lastSwarm Latest 5-agent swarm cycle result.
+ * @param {object|null} props.monitorStatus AutonomousMonitor status payload.
+ * @param {string|null} props.loadingAction Active action identifier.
+ * @param {(id: string) => void} props.onApproveDispatch Approve handler.
+ * @param {(id: string) => void} props.onOverrideRoute Override route handler.
+ * @param {(id: string) => void} props.onRejectDispatch Reject handler.
+ * @param {() => void} props.onRunSwarm Trigger manual swarm cycle.
+ */
 export function SwarmPanel({
   snapshot,
   lastSwarm,
@@ -78,8 +91,10 @@ export function SwarmPanel({
           {tabs.map((tab) => (
             <button
               key={tab.id}
+              id={`tab-${tab.id}`}
               type="button"
               role="tab"
+              aria-controls={`tabpanel-${tab.id}`}
               aria-selected={activeTab === tab.id}
               aria-label={tab.ariaLabel}
               onClick={() => setActiveTab(tab.id)}
@@ -119,34 +134,41 @@ export function SwarmPanel({
               onRejectDispatch={onRejectDispatch}
             />
 
-            {activeTab === 'reasoning' && (
-              <SwarmTraceView
-                lastSwarm={lastSwarm}
-                traces={lastSwarm?.agent_traces || []}
-                expandedStep={expandedStep}
-                setExpandedStep={setExpandedStep}
-                loadingAction={loadingAction}
-                onRunSwarm={onRunSwarm}
-              />
-            )}
+            <div
+              id={`tabpanel-${activeTab}`}
+              role="tabpanel"
+              aria-labelledby={`tab-${activeTab}`}
+              tabIndex={0}
+            >
+              {activeTab === 'reasoning' && (
+                <SwarmTraceView
+                  lastSwarm={lastSwarm}
+                  traces={lastSwarm?.agent_traces || []}
+                  expandedStep={expandedStep}
+                  setExpandedStep={setExpandedStep}
+                  loadingAction={loadingAction}
+                  onRunSwarm={onRunSwarm}
+                />
+              )}
 
-            {activeTab === 'dispatches' && (
-              <DispatchesAndProcurementView
-                activeDispatches={activeDispatches}
-                procurementOrders={procurementOrders}
-                onApproveDispatch={onApproveDispatch}
-                onOverrideRoute={onOverrideRoute}
-                onRejectDispatch={onRejectDispatch}
-              />
-            )}
+              {activeTab === 'dispatches' && (
+                <DispatchesAndProcurementView
+                  activeDispatches={activeDispatches}
+                  procurementOrders={procurementOrders}
+                  onApproveDispatch={onApproveDispatch}
+                  onOverrideRoute={onOverrideRoute}
+                  onRejectDispatch={onRejectDispatch}
+                />
+              )}
 
-            {activeTab === 'inventory' && (
-              <DepotsAndLogsView
-                depots={snapshot?.depots || []}
-                monitorStatus={monitorStatus}
-                eventLog={snapshot?.event_log || []}
-              />
-            )}
+              {activeTab === 'inventory' && (
+                <DepotsAndLogsView
+                  depots={snapshot?.depots || []}
+                  monitorStatus={monitorStatus}
+                  eventLog={snapshot?.event_log || []}
+                />
+              )}
+            </div>
           </>
         )}
       </div>

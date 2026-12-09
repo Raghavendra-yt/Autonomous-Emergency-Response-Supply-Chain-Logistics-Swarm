@@ -1,6 +1,14 @@
 import React from 'react'
 import { Clock, Cpu, PackageCheck, ShieldAlert, Truck } from 'lucide-react'
 
+/**
+ * 5-card live operational KPI strip computed from current snapshot telemetry and fleet utilization.
+ *
+ * @param {object} props
+ * @param {object|null} props.kpis Aggregated KPI summary object.
+ * @param {Array<object>} [props.vehicles] Current fleet vehicle array for utilization breakdown.
+ * @param {boolean} [props.loading=false] True while initial state is fetching.
+ */
 export function KpiStrip({ kpis, vehicles, loading = false }) {
   if (loading || !kpis) {
     return (
@@ -79,12 +87,14 @@ export function KpiStrip({ kpis, vehicles, loading = false }) {
       className="max-w-[1680px] mx-auto w-full px-4 lg:px-6 pt-4"
       aria-label="Live Operational KPI Strip"
     >
+      <h2 className="sr-only">Operational Key Performance Indicators</h2>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
         {cards.map((card) => {
           const Icon = card.icon
           return (
             <div
               key={card.label}
+              aria-label={`${card.label}: ${card.value} (${card.unit})`}
               className="bg-white border border-[#DADCE0] rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-[0_1px_2px_rgba(60,64,67,0.06)] min-h-[78px]"
             >
               <div className="min-w-0">

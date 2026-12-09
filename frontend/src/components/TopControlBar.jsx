@@ -1,15 +1,7 @@
 import React from 'react'
-import {
-  Activity,
-  AlertTriangle,
-  CloudRain,
-  Construction,
-  Play,
-  Radio,
-  RotateCcw,
-  ShieldCheck,
-  TrendingUp,
-} from 'lucide-react'
+import { Activity, AlertTriangle, Radio, ShieldCheck } from 'lucide-react'
+
+import { ScenarioToolbar } from './header/ScenarioToolbar'
 
 function formatShortTime(isoString) {
   if (!isoString) return 'pending'
@@ -55,6 +47,22 @@ function getEnginePresentation(executionMode, health) {
   }
 }
 
+/**
+ * Command center top header, scenario triggers, and telemetry provenance status bar.
+ *
+ * @param {object} props
+ * @param {object|null} props.health Backend readiness probe response.
+ * @param {object|null} props.weather Current weather telemetry block.
+ * @param {string|null} props.activeDisruption Active disruption code if simulated.
+ * @param {object|null} props.monitorStatus Autonomous monitor state object.
+ * @param {boolean} props.sseConnected Whether SSE stream is active.
+ * @param {string|null} props.loadingAction In-flight action identifier.
+ * @param {string|undefined} props.executionMode Last swarm execution mode (gemini/fallback/hybrid).
+ * @param {(disruptionType: string) => void} props.onTriggerDisruption Trigger emergency scenario.
+ * @param {() => void} props.onReset Reset simulation baseline.
+ * @param {() => void} props.onRunSwarm Run manual 5-agent swarm cycle.
+ * @param {() => void} [props.onToggleMonitor] Toggle autonomous monitor trigger loop.
+ */
 export function TopControlBar({
   health,
   weather,
@@ -156,83 +164,14 @@ export function TopControlBar({
           </div>
         </div>
 
-        {/* One-Click Scenarios & Swarm Actions */}
-        <div
-          className="flex flex-wrap items-center gap-2"
-          role="toolbar"
-          aria-label="Simulation scenario controls"
-        >
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onTriggerDisruption('FLASH_FLOOD')}
-            aria-label="Trigger Flash Flood"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
-              activeDisruption === 'FLASH_FLOOD'
-                ? 'bg-[#D93025] text-white border-[#D93025]'
-                : 'bg-white text-[#C5221F] border-[#FAD2CF] hover:bg-[#FCE8E6]'
-            }`}
-          >
-            <CloudRain className="w-3.5 h-3.5" aria-hidden="true" />
-            {loadingAction === 'FLASH_FLOOD' ? 'Simulating...' : 'Trigger Flash Flood'}
-          </button>
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onTriggerDisruption('BRIDGE_COLLAPSE')}
-            aria-label="Simulate Bridge Blockade"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
-              activeDisruption === 'BRIDGE_COLLAPSE'
-                ? 'bg-[#9A3412] text-white border-[#9A3412]'
-                : 'bg-white text-[#8C4B00] border-[#FEEFC3] hover:bg-[#FEF7E0]'
-            }`}
-          >
-            <Construction className="w-3.5 h-3.5" aria-hidden="true" />
-            {loadingAction === 'BRIDGE_COLLAPSE' ? 'Diverting...' : 'Simulate Bridge Blockade'}
-          </button>
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onTriggerDisruption('CAMP_SURGE_AND_STOCKOUT')}
-            aria-label="Trigger Demand Surge"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
-              activeDisruption === 'CAMP_SURGE_AND_STOCKOUT'
-                ? 'bg-[#A50E0E] text-white border-[#A50E0E]'
-                : 'bg-white text-[#3C4043] border-[#DADCE0] hover:bg-[#F1F3F4]'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5 text-[#D93025]" aria-hidden="true" />
-            {loadingAction === 'CAMP_SURGE_AND_STOCKOUT'
-              ? 'Rebalancing...'
-              : 'Trigger Demand Surge'}
-          </button>
-
-          <div className="h-5 w-px bg-[#DADCE0] hidden sm:block mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onReset}
-            aria-label="Reset Simulation"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-[#3C4043] border border-[#DADCE0] hover:bg-[#F1F3F4] transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            Reset Simulation
-          </button>
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onRunSwarm}
-            aria-label="Run Swarm Cycle"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#1A73E8] text-white border border-[#1A73E8] hover:bg-[#1557B0] transition-colors cursor-pointer shadow-xs disabled:opacity-60"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-            {loadingAction === 'SWARM' ? 'Running Swarm...' : 'Run Swarm Cycle'}
-          </button>
-        </div>
+        <ScenarioToolbar
+          activeDisruption={activeDisruption}
+          loadingAction={loadingAction}
+          isBusy={isBusy}
+          onTriggerDisruption={onTriggerDisruption}
+          onReset={onReset}
+          onRunSwarm={onRunSwarm}
+        />
       </div>
 
       {/* Unified Telemetry Provenance Strip */}

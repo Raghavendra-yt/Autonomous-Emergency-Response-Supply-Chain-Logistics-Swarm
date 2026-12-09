@@ -8,6 +8,10 @@ import { SwarmPanel } from './components/SwarmPanel'
 import { TacticalMap } from './components/TacticalMap'
 import { TopControlBar } from './components/TopControlBar'
 
+/**
+ * Root command center dashboard orchestrating SSE/HTTP telemetry streams, scenario simulation,
+ * autonomous monitor state, KPI metrics, tactical Leaflet map, and 5-agent swarm HITL controls.
+ */
 export function App() {
   const [health, setHealth] = useState(null)
   const [snapshot, setSnapshot] = useState(null)
@@ -113,61 +117,69 @@ export function App() {
     return () => clearInterval(timer)
   }, [sseConnected, loadingAction])
 
-  const handleTriggerDisruption = async (disruptionType) => {
-    setLoadingAction(disruptionType)
+  /**
+   * Execute a mutating dashboard API action with unified loading and error-banner state.
+   *
+   * @param {string} actionKey Unique busy-state identifier.
+   * @param {string} errorPrefix Human-readable prefix shown on API error.
+   * @param {() => Promise<void>} work Async API operation to execute.
+   */
+  const runAction = async (actionKey, errorPrefix, work) => {
+    setLoadingAction(actionKey)
     setErrorBanner(null)
     try {
+      await work()
+    } catch (err) {
+      setErrorBanner(`${errorPrefix}: ${err.message}`)
+    } finally {
+      setLoadingAction(null)
+    }
+  }
+
+  /**
+   * Shared HITL governance handler for approving, overriding, or rejecting a dispatch.
+   *
+   * @param {string} actionPrefix Action token prefix (APPROVE | OVERRIDE | REJECT).
+   * @param {string} dispatchId Target dispatch order identifier.
+   * @param {string} errorPrefix Error banner prefix when call fails.
+   * @param {(id: string) => Promise<object>} apiFn Backend governance client call.
+   */
+  const runGovernanceAction = (actionPrefix, dispatchId, errorPrefix, apiFn) =>
+    runAction(`${actionPrefix}-${dispatchId}`, errorPrefix, async () => {
+      const res = await apiFn(dispatchId)
+      setSnapshot(res.snapshot)
+      setLastSwarm((prev) =>
+        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
+      )
+    })
+
+  const handleTriggerDisruption = (disruptionType) =>
+    runAction(disruptionType, 'Disruption simulation failed', async () => {
       const res = await apiClient.triggerDisruption(disruptionType)
       setSnapshot(res.snapshot)
       setLastSwarm(res)
-    } catch (err) {
-      setErrorBanner(`Disruption simulation failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+    })
 
-  const handleRunSwarm = async () => {
-    setLoadingAction('SWARM')
-    setErrorBanner(null)
-    try {
+  const handleRunSwarm = () =>
+    runAction('SWARM', 'Swarm cycle failed', async () => {
       const res = await apiClient.runSwarmDispatch('Manual Command Center Swarm Cycle')
       setSnapshot(res.snapshot)
       setLastSwarm(res)
-    } catch (err) {
-      setErrorBanner(`Swarm cycle failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+    })
 
-  const handleReset = async () => {
-    setLoadingAction('RESET')
-    setErrorBanner(null)
-    try {
+  const handleReset = () =>
+    runAction('RESET', 'Reset failed', async () => {
       const res = await apiClient.resetSimulation()
       setSnapshot(res.snapshot)
       setLastSwarm(null)
       if (res.monitor) setMonitorStatus(res.monitor)
-    } catch (err) {
-      setErrorBanner(`Reset failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+    })
 
-  const handleToggleMonitor = async () => {
-    setLoadingAction('MONITOR')
-    setErrorBanner(null)
-    try {
+  const handleToggleMonitor = () =>
+    runAction('MONITOR', 'Auto-Monitor toggle failed', async () => {
       const updated = await apiClient.toggleMonitor()
       setMonitorStatus(updated)
-    } catch (err) {
-      setErrorBanner(`Auto-Monitor toggle failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+    })
 
   const handleStepTick = async () => {
     try {
@@ -181,53 +193,24 @@ export function App() {
     }
   }
 
-  const handleApproveDispatch = async (dispatchId) => {
-    setLoadingAction(`APPROVE-${dispatchId}`)
-    setErrorBanner(null)
-    try {
-      const res = await apiClient.approveDispatch(dispatchId)
-      setSnapshot(res.snapshot)
-      setLastSwarm((prev) =>
-        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
-      )
-    } catch (err) {
-      setErrorBanner(`Dispatch approval failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+  const handleApproveDispatch = (dispatchId) =>
+    runGovernanceAction(
+      'APPROVE',
+      dispatchId,
+      'Dispatch approval failed',
+      apiClient.approveDispatch
+    )
 
-  const handleOverrideRoute = async (dispatchId) => {
-    setLoadingAction(`OVERRIDE-${dispatchId}`)
-    setErrorBanner(null)
-    try {
-      const res = await apiClient.overrideDispatchRoute(dispatchId)
-      setSnapshot(res.snapshot)
-      setLastSwarm((prev) =>
-        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
-      )
-    } catch (err) {
-      setErrorBanner(`Route override failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+  const handleOverrideRoute = (dispatchId) =>
+    runGovernanceAction(
+      'OVERRIDE',
+      dispatchId,
+      'Route override failed',
+      apiClient.overrideDispatchRoute
+    )
 
-  const handleRejectDispatch = async (dispatchId) => {
-    setLoadingAction(`REJECT-${dispatchId}`)
-    setErrorBanner(null)
-    try {
-      const res = await apiClient.rejectDispatch(dispatchId)
-      setSnapshot(res.snapshot)
-      setLastSwarm((prev) =>
-        prev ? { ...prev, snapshot: res.snapshot, dispatches: res.snapshot.dispatches } : prev
-      )
-    } catch (err) {
-      setErrorBanner(`Dispatch rejection failed: ${err.message}`)
-    } finally {
-      setLoadingAction(null)
-    }
-  }
+  const handleRejectDispatch = (dispatchId) =>
+    runGovernanceAction('REJECT', dispatchId, 'Dispatch rejection failed', apiClient.rejectDispatch)
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#202124] overflow-x-hidden">

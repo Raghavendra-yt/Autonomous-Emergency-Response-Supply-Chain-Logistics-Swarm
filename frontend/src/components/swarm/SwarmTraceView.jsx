@@ -9,6 +9,17 @@ const AGENT_LABELS = [
   { role: 'Coordinator', title: '5. Swarm Coordinator & Dispatcher', model: 'gemini-2.5-pro' },
 ]
 
+/**
+ * Ordered 5-agent reasoning accordion, negotiation timeline, and tool audit view.
+ *
+ * @param {object} props
+ * @param {object|null} props.lastSwarm Latest swarm execution response.
+ * @param {Array<object>} props.traces Ordered 5-agent trace list.
+ * @param {number|null} props.expandedStep Currently expanded step index.
+ * @param {(step: number|null) => void} props.setExpandedStep Accordion setter.
+ * @param {string|null} props.loadingAction Active action identifier.
+ * @param {() => void} props.onRunSwarm Callback to invoke a manual swarm cycle.
+ */
 export function SwarmTraceView({
   lastSwarm,
   traces,
@@ -116,9 +127,11 @@ export function SwarmTraceView({
       )}
 
       {/* Step-by-step trace cards */}
-      <div className="space-y-2">
+      <div className="space-y-2" role="region" aria-label="Ordered 5-agent execution traces">
+        <h3 className="sr-only">Ordered 5-Agent Execution Trace</h3>
         {traces.map((step) => {
           const isOpen = expandedStep === step.step_index
+          const contentId = `trace-step-panel-${step.step_index}`
           return (
             <div
               key={step.step_index}
@@ -128,6 +141,7 @@ export function SwarmTraceView({
                 type="button"
                 onClick={() => setExpandedStep(isOpen ? null : step.step_index)}
                 aria-expanded={isOpen}
+                aria-controls={contentId}
                 aria-label={`Toggle details for ${step.agent_name}`}
                 className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#F8F9FA] cursor-pointer transition-colors"
               >
@@ -165,7 +179,10 @@ export function SwarmTraceView({
               </button>
 
               {isOpen && (
-                <div className="px-3 pb-3 pt-1 border-t border-[#ECEFF1] space-y-2 text-xs">
+                <div
+                  id={contentId}
+                  className="px-3 pb-3 pt-1 border-t border-[#ECEFF1] space-y-2 text-xs"
+                >
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span
                       className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${

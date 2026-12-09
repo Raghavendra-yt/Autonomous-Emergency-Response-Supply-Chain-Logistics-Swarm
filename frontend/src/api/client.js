@@ -1,6 +1,13 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
 const ADMIN_API_KEY = (import.meta.env.VITE_ADMIN_API_KEY || '').trim()
 
+/**
+ * Execute an HTTP request against the AegisSwarm FastAPI backend with optional admin header auth.
+ *
+ * @param {string} path Relative REST path under `/api`.
+ * @param {RequestInit} [options] Optional Fetch API options.
+ * @returns {Promise<any>} Parsed JSON payload.
+ */
 async function request(path, options = {}) {
   const url = `${API_BASE}${path}`
   const adminHeaders = ADMIN_API_KEY ? { 'X-Admin-Key': ADMIN_API_KEY } : {}
@@ -28,6 +35,7 @@ async function request(path, options = {}) {
   return response.json()
 }
 
+/** Typed REST & SSE endpoint facade for AegisSwarm UI components. */
 export const apiClient = {
   getHealth: () => request('/api/health'),
   getState: () => request('/api/state'),
