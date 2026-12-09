@@ -61,6 +61,44 @@ class SwarmOrchestrator:
         self.tool_suite = SwarmToolSuite(self.engine)
         self._cache_lock = threading.Lock()
         self._response_cache: dict[str, tuple[float, SwarmCycleResponse]] = {}
+        self._metrics_lock = threading.Lock()
+        self._total_cycles: int = 0
+        self._fallback_cycles: int = 0
+        self._fallback_agent_steps: int = 0
+        self._cache_hits: int = 0
+        self._latency_sum_ms: int = 0
+
+    def get_metrics(self) -> dict[str, Any]:
+        """Return thread-safe swarm execution and latency metrics."""
+        with self._metrics_lock:
+            cycles = self._total_cycles
+            avg_latency = round(self._latency_sum_ms / cycles, 2) if cycles > 0 else 0.0
+            return {
+                "swarm_cycles": cycles,
+                "fallbacks": self._fallback_cycles,
+                "fallback_agent_steps": self._fallback_agent_steps,
+                "cache_hits": self._cache_hits,
+                "avg_latency_ms": avg_latency,
+            }
+
+    def _record_cycle_metrics(
+        self,
+        response: SwarmCycleResponse,
+        *,
+        from_cache: bool,
+    ) -> None:
+        fallback_steps = sum(
+            1 for trace in response.agent_traces if trace.execution_mode == "fallback"
+        )
+        used_fallback = response.execution_mode in ("fallback", "hybrid") or fallback_steps > 0
+        with self._metrics_lock:
+            self._total_cycles += 1
+            if from_cache:
+                self._cache_hits += 1
+            if used_fallback:
+                self._fallback_cycles += 1
+            self._fallback_agent_steps += fallback_steps
+            self._latency_sum_ms += int(response.total_latency_ms)
 
     def clear_cache(self) -> None:
         """Invalidate the short-lived world-state response cache."""
@@ -692,6 +730,7 @@ class SwarmOrchestrator:
                         hit = cached_resp.model_copy(deep=True)
                         hit.cache_hit = True
                         hit.snapshot = self.engine.get_snapshot()
+                        self._record_cycle_metrics(hit, from_cache=True)
                         return hit
 
         pipeline_start_ns = time.perf_counter_ns()
@@ -1092,4 +1131,5 @@ class SwarmOrchestrator:
             with self._cache_lock:
                 self._response_cache[state_hash] = (time.monotonic(), response.model_copy(deep=True))
 
+        self._record_cycle_metrics(response, from_cache=False)
         return response

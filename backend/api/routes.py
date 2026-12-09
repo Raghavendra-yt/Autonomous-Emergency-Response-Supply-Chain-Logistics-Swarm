@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
@@ -49,8 +50,41 @@ def _enforce_rate_limit(request: Request) -> None:
         )
 
 
+def _require_admin_key(request: Request) -> None:
+    """Enforce optional ADMIN_API_KEY on mutating endpoints when configured."""
+    settings = _get_settings_from_request(request)
+    expected = (settings.admin_api_key or "").strip()
+    if not expected:
+        return
+    provided = request.headers.get("X-Admin-Key", "").strip()
+    if not provided:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            provided = auth_header[7:].strip()
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing admin API key.",
+        )
+
+
+DispatchIdPath = Annotated[
+    str,
+    Path(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+]
+
+
+class ReadinessStatus(BaseModel):
+    """Structured readiness probe fields exposed by /api/health."""
+
+    weather_source: str
+    gemini_configured: bool
+    monitor_running: bool
+    suppliers_count: int
+
+
 class HealthResponse(BaseModel):
-    """System health and model configuration summary."""
+    """System health, readiness probe, and model configuration summary."""
 
     status: str
     service: str
@@ -61,6 +95,19 @@ class HealthResponse(BaseModel):
     weather_source: str = "SIMULATED"
     monitor_running: bool = False
     monitor_enabled: bool = True
+    suppliers_count: int = 0
+    readiness: ReadinessStatus
+
+
+class MetricsResponse(BaseModel):
+    """Runtime execution and latency metrics exposed by /api/metrics."""
+
+    swarm_cycles: int
+    autonomous_cycles: int
+    fallbacks: int
+    fallback_agent_steps: int
+    cache_hits: int
+    avg_latency_ms: float
 
 
 class StateResponse(BaseModel):
@@ -74,12 +121,28 @@ class StateResponse(BaseModel):
 class DispatchRequest(BaseModel):
     """Optional request body for manual swarm dispatch execution."""
 
-    trigger_reason: str = Field(default="Manual Swarm Dispatch Cycle")
+    model_config = ConfigDict(extra="forbid")
+
+    trigger_reason: str = Field(
+        default="Manual Swarm Dispatch Cycle",
+        min_length=1,
+        max_length=200,
+    )
     force_fallback: bool = Field(default=False)
+
+    @field_validator("trigger_reason")
+    @classmethod
+    def _strip_trigger_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("trigger_reason cannot be empty or whitespace")
+        return cleaned
 
 
 class DisruptionRequest(BaseModel):
     """Request payload for triggering one of the 3 emergency scenarios."""
+
+    model_config = ConfigDict(extra="forbid")
 
     disruption_type: DisruptionType
     force_fallback: bool = Field(default=False)
@@ -95,6 +158,8 @@ class DisruptionResponse(SwarmCycleResponse):
 class TickRequest(BaseModel):
     """Optional payload for advancing vehicle telemetry positions."""
 
+    model_config = ConfigDict(extra="forbid")
+
     step_pct: float = Field(default=10.0, ge=1.0, le=50.0)
 
 
@@ -107,6 +172,8 @@ class DispatchActionResponse(BaseModel):
 
 class MonitorToggleRequest(BaseModel):
     """Optional request body to explicitly set or toggle Auto-Monitor."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = None
 
@@ -133,7 +200,7 @@ def _get_settings_from_request(request: Request) -> Settings:
 
 @router.get("/health", response_model=HealthResponse)
 def health_check(request: Request) -> HealthResponse:
-    """Return API health, Gemini configuration status, and monitor status."""
+    """Return API health, readiness block, Gemini status, and monitor status."""
     settings = _get_settings_from_request(request)
     engine = _get_engine(request)
     monitor = _get_monitor(request)
@@ -145,6 +212,8 @@ def health_check(request: Request) -> HealthResponse:
         if snap.active_disruption is not None
         else (weather_mgr.active_source if weather_mgr is not None else snap.weather.source)
     )
+    monitor_running = bool(mon_status["running"])
+    suppliers_count = len(snap.suppliers)
     return HealthResponse(
         status="healthy",
         service="AegisSwarm Emergency Response & Logistics Swarm",
@@ -153,8 +222,31 @@ def health_check(request: Request) -> HealthResponse:
         pro_model=settings.gemini_pro_model,
         active_disruption=snap.active_disruption,
         weather_source=active_weather_source,
-        monitor_running=bool(mon_status["running"]),
+        monitor_running=monitor_running,
         monitor_enabled=bool(mon_status["enabled"]),
+        suppliers_count=suppliers_count,
+        readiness=ReadinessStatus(
+            weather_source=active_weather_source,
+            gemini_configured=settings.gemini_enabled,
+            monitor_running=monitor_running,
+            suppliers_count=suppliers_count,
+        ),
+    )
+
+
+@router.get("/metrics", response_model=MetricsResponse)
+def get_metrics(request: Request) -> MetricsResponse:
+    """Return operational counters for swarm cycles, fallbacks, cache hits, and avg latency."""
+    orchestrator = _get_orchestrator(request)
+    monitor = _get_monitor(request)
+    orch_metrics = orchestrator.get_metrics()
+    return MetricsResponse(
+        swarm_cycles=int(orch_metrics["swarm_cycles"]),
+        autonomous_cycles=int(monitor.total_autonomous_cycles),
+        fallbacks=int(orch_metrics["fallbacks"]),
+        fallback_agent_steps=int(orch_metrics["fallback_agent_steps"]),
+        cache_hits=int(orch_metrics["cache_hits"]),
+        avg_latency_ms=float(orch_metrics["avg_latency_ms"]),
     )
 
 
@@ -188,7 +280,7 @@ def get_monitor_status(request: Request) -> dict[str, Any]:
     return _get_monitor(request).get_status()
 
 
-@router.post("/monitor/toggle")
+@router.post("/monitor/toggle", dependencies=[Depends(_require_admin_key)])
 def toggle_monitor(
     request: Request,
     payload: MonitorToggleRequest | None = None,
@@ -267,7 +359,11 @@ def run_swarm_dispatch(
     return result
 
 
-@router.post("/simulate/disruption", response_model=DisruptionResponse)
+@router.post(
+    "/simulate/disruption",
+    response_model=DisruptionResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
 def simulate_disruption(
     request: Request,
     payload: DisruptionRequest,
@@ -318,7 +414,11 @@ def simulate_disruption(
     )
 
 
-@router.post("/simulate/reset", response_model=StateResponse)
+@router.post(
+    "/simulate/reset",
+    response_model=StateResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
 def reset_simulation(request: Request) -> StateResponse:
     """Reset the simulation back to its deterministic Hyderabad baseline."""
     engine = _get_engine(request)
@@ -355,10 +455,14 @@ def advance_simulation_tick(
     )
 
 
-@router.post("/dispatches/{dispatch_id}/approve", response_model=DispatchActionResponse)
+@router.post(
+    "/dispatches/{dispatch_id}/approve",
+    response_model=DispatchActionResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
 def approve_dispatch_order(
     request: Request,
-    dispatch_id: str,
+    dispatch_id: DispatchIdPath,
 ) -> DispatchActionResponse:
     """Human operator approves a high-risk dispatch order."""
     engine = _get_engine(request)
@@ -378,10 +482,14 @@ def approve_dispatch_order(
     return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
 
 
-@router.post("/dispatches/{dispatch_id}/override", response_model=DispatchActionResponse)
+@router.post(
+    "/dispatches/{dispatch_id}/override",
+    response_model=DispatchActionResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
 def override_dispatch_route(
     request: Request,
-    dispatch_id: str,
+    dispatch_id: DispatchIdPath,
 ) -> DispatchActionResponse:
     """Human operator overrides a dispatch to its backup safe corridor."""
     engine = _get_engine(request)
@@ -401,10 +509,14 @@ def override_dispatch_route(
     return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
 
 
-@router.post("/dispatches/{dispatch_id}/reject", response_model=DispatchActionResponse)
+@router.post(
+    "/dispatches/{dispatch_id}/reject",
+    response_model=DispatchActionResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
 def reject_dispatch_order(
     request: Request,
-    dispatch_id: str,
+    dispatch_id: DispatchIdPath,
 ) -> DispatchActionResponse:
     """Human operator rejects a dispatch: releases reserved stock, un-credits camp, frees vehicle."""
     engine = _get_engine(request)

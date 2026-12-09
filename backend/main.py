@@ -6,11 +6,18 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
+from backend.api.middleware import (
+    SecurityHeadersAndRequestIDMiddleware,
+    configure_logging,
+    request_id_ctx,
+    resolve_cors_config,
+)
 from backend.api.rate_limiter import SlidingWindowRateLimiter
 from backend.api.routes import router as api_router
 from backend.config import Settings, get_settings
@@ -18,14 +25,13 @@ from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
 from backend.engine.simulator import SimulationEngine
 from backend.engine.weather_provider import WeatherManager
 
+logger = logging.getLogger(__name__)
+
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
     """Create and configure the AegisSwarm FastAPI application instance."""
     settings = settings_override or get_settings()
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level.upper(), logging.INFO),
-        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    )
+    configure_logging(settings.log_level)
 
     engine = SimulationEngine()
     orchestrator = SwarmOrchestrator(engine=engine, settings=settings)
@@ -49,17 +55,38 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "Autonomous Emergency Response & Supply Chain Logistics Swarm "
             "powered by Gemini and deterministic constraint solvers."
         ),
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
     )
 
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        req_id = getattr(request.state, "request_id", None) or request_id_ctx.get()
+        logger.error(
+            "Unhandled server exception (%s)",
+            type(exc).__name__,
+            extra={"request_id": req_id, "method": request.method, "path": request.url.path},
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "Internal server error",
+                "error_code": "INTERNAL_ERROR",
+                "request_id": req_id,
+            },
+        )
+
+    allowed_origins, allow_credentials = resolve_cors_config(settings.cors_origins)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allowed_origins,
+        allow_credentials=allow_credentials,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Admin-Key", "Authorization", "X-Request-ID"],
     )
+    app.add_middleware(SecurityHeadersAndRequestIDMiddleware)
 
     def _on_autonomous_swarm(swarm_res: SwarmCycleResponse) -> None:
         app.state.last_swarm = swarm_res

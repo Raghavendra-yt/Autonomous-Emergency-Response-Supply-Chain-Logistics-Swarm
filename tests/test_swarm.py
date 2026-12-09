@@ -1139,6 +1139,165 @@ def test_tool_suite_orchestrator_sanitizers_and_api_edge_cases() -> None:
     assert MagicMock is not None
 
 
+def test_security_headers_request_id_and_cors_resolution() -> None:
+    """Verify security headers, X-Request-ID echo/sanitization, CORS credential safety, and log scrubbing."""
+    from backend.api.middleware import resolve_cors_config, sanitize_log_text
+    from backend.config import Settings
+
+    origins, creds = resolve_cors_config(["*"])
+    assert origins == ["*"]
+    assert creds is False
+
+    origins2, creds2 = resolve_cors_config(["http://localhost:5173"])
+    assert origins2 == ["http://localhost:5173"]
+    assert creds2 is True
+
+    fake_aq = "AQ." + "TestSecretTokenValue1234567890"
+    fake_aiza = "AIza" + "SyDummyTestKey12345678901234567890"
+    scrubbed = sanitize_log_text(f"GEMINI_API_KEY={fake_aq} {fake_aiza}")
+    assert fake_aq not in scrubbed
+    assert fake_aiza not in scrubbed
+    assert "[REDACTED]" in scrubbed
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        )
+    )
+    client = TestClient(app)
+
+    res = client.get("/api/health", headers={"X-Request-ID": "trace-abc-99"})
+    assert res.status_code == 200
+    assert res.headers["x-request-id"] == "trace-abc-99"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
+
+    res_bad_id = client.get("/api/health", headers={"X-Request-ID": "bad id !@#"})
+    assert res_bad_id.status_code == 200
+    assert res_bad_id.headers["x-request-id"] != "bad id !@#"
+
+
+def test_request_validation_and_global_exception_handler() -> None:
+    """Ensure Pydantic bounds return 422 and unhandled errors return clean JSON without stack traces."""
+    from backend.config import Settings
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        )
+    )
+
+    @app.get("/api/_test_boom")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("sensitive internal stack detail should never leak")
+
+    client = TestClient(app, raise_server_exceptions=False)
+
+    assert client.post("/api/swarm/dispatch", json={"trigger_reason": "   "}).status_code == 422
+    assert client.post("/api/swarm/dispatch", json={"unknown_field": True}).status_code == 422
+    assert client.post("/api/simulate/tick", json={"step_pct": 120}).status_code == 422
+    assert client.post("/api/dispatches/bad!id/approve").status_code == 422
+
+    boom = client.get("/api/_test_boom")
+    assert boom.status_code == 500
+    body = boom.json()
+    assert body["detail"] == "Internal server error"
+    assert body["error_code"] == "INTERNAL_ERROR"
+    assert body["request_id"]
+    assert "sensitive internal stack detail" not in boom.text
+    assert "Traceback" not in boom.text
+
+
+def test_admin_api_key_guard_health_readiness_and_metrics() -> None:
+    """Verify optional ADMIN_API_KEY guard, /api/health readiness block, and /api/metrics counters."""
+    from backend.config import Settings
+
+    # 1. With ADMIN_API_KEY unset, mutating routes remain open for local demos
+    open_app = create_app(
+        settings_override=Settings(
+            gemini_api_key="",
+            auto_monitor_enabled=False,
+            weather_source="simulated",
+            admin_api_key="",
+        )
+    )
+    open_client = TestClient(open_app)
+    assert open_client.post("/api/simulate/reset").status_code == 200
+
+    # 2. With ADMIN_API_KEY set, mutating admin routes enforce auth while read/metrics work
+    guarded_app = create_app(
+        settings_override=Settings(
+            gemini_api_key="",
+            auto_monitor_enabled=False,
+            weather_source="simulated",
+            admin_api_key="super-secret-admin-key",
+        )
+    )
+    client = TestClient(guarded_app)
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    hjson = health.json()
+    assert hjson["suppliers_count"] == 4
+    assert hjson["readiness"] == {
+        "weather_source": "SIMULATED",
+        "gemini_configured": False,
+        "monitor_running": False,
+        "suppliers_count": 4,
+    }
+
+    # Missing or wrong key -> 401 on all 6 guarded mutating routes
+    for method_path, payload in [
+        ("/api/simulate/disruption", {"disruption_type": "FLASH_FLOOD"}),
+        ("/api/simulate/reset", None),
+        ("/api/monitor/toggle", {"enabled": False}),
+        ("/api/dispatches/DSP-MISSING/approve", None),
+        ("/api/dispatches/DSP-MISSING/override", None),
+        ("/api/dispatches/DSP-MISSING/reject", None),
+    ]:
+        r_missing = client.post(method_path, json=payload) if payload else client.post(method_path)
+        assert r_missing.status_code == 401
+        r_wrong = (
+            client.post(method_path, json=payload, headers={"X-Admin-Key": "wrong"})
+            if payload
+            else client.post(method_path, headers={"X-Admin-Key": "wrong"})
+        )
+        assert r_wrong.status_code == 401
+
+    # Valid X-Admin-Key or Bearer token succeeds & updates /api/metrics
+    ok_res = client.post(
+        "/api/simulate/disruption",
+        json={"disruption_type": "FLASH_FLOOD"},
+        headers={"X-Admin-Key": "super-secret-admin-key"},
+    )
+    assert ok_res.status_code == 200
+    assert (
+        client.post(
+            "/api/monitor/toggle",
+            json={"enabled": True},
+            headers={"Authorization": "Bearer super-secret-admin-key"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/dispatches/DSP-MISSING/approve",
+            headers={"X-Admin-Key": "super-secret-admin-key"},
+        ).status_code
+        == 404
+    )
+
+    metrics = client.get("/api/metrics")
+    assert metrics.status_code == 200
+    mjson = metrics.json()
+    assert mjson["swarm_cycles"] == 1
+    assert mjson["fallbacks"] == 1
+    assert mjson["avg_latency_ms"] >= 1.0
+
+
+
 
 
 
