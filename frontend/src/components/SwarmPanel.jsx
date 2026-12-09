@@ -26,6 +26,7 @@ const AGENT_LABELS = [
 export function SwarmPanel({
   snapshot,
   lastSwarm,
+  monitorStatus,
   loadingAction,
   onApproveDispatch,
   onOverrideRoute,
@@ -517,7 +518,34 @@ export function SwarmPanel({
               </div>
             </div>
 
-            <div className="bg-white border border-[#DADCE0] rounded-xl p-3 space-y-2">
+            <div className="bg-white border border-[#DADCE0] rounded-xl p-3 space-y-2" aria-live="polite">
+              <h3 className="text-xs font-semibold text-[#202124]">
+                Autonomous Monitor Decision Feed
+              </h3>
+              {(monitorStatus?.autonomous_events || []).length === 0 ? (
+                <p className="text-[11px] text-[#5F6368]">
+                  No autonomous triggers fired yet. Monitoring roads, weather, stock, and fleet every{' '}
+                  {monitorStatus?.interval_seconds ?? 10}s.
+                </p>
+              ) : (
+                <ul className="space-y-1.5 text-[11px]">
+                  {monitorStatus.autonomous_events.map((evt) => (
+                    <li
+                      key={evt.swarm_id}
+                      className="bg-[#E6F4EA] border border-[#CEEAD6] rounded-lg px-2.5 py-1.5 space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] text-[#137333]">
+                        <span>{evt.swarm_id}</span>
+                        <span>{evt.dispatches_count} dispatch(es)</span>
+                      </div>
+                      <div className="text-[#202124] font-medium">{evt.trigger_reason}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="bg-white border border-[#DADCE0] rounded-xl p-3 space-y-2" aria-live="polite">
               <h3 className="text-xs font-semibold text-[#202124]">
                 Telemetry &amp; Governance Event Log
               </h3>

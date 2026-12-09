@@ -11,9 +11,10 @@ export function App() {
   const [health, setHealth] = useState(null)
   const [snapshot, setSnapshot] = useState(null)
   const [lastSwarm, setLastSwarm] = useState(null)
+  const [monitorStatus, setMonitorStatus] = useState(null)
+  const [sseConnected, setSseConnected] = useState(false)
   const [loadingAction, setLoadingAction] = useState(null)
   const [errorBanner, setErrorBanner] = useState(null)
-  const [autoTick, setAutoTick] = useState(true)
 
   const loadInitialState = useCallback(async () => {
     try {
@@ -24,6 +25,9 @@ export function App() {
       setHealth(healthRes)
       setSnapshot(stateRes.snapshot)
       setLastSwarm(stateRes.last_swarm || null)
+      if (stateRes.monitor) {
+        setMonitorStatus(stateRes.monitor)
+      }
       setErrorBanner(null)
     } catch (err) {
       setErrorBanner(
@@ -36,22 +40,80 @@ export function App() {
     loadInitialState()
   }, [loadInitialState])
 
+  // Subscribe to Server-Sent Events (SSE) for autonomous monitor updates & fleet telemetry
   useEffect(() => {
-    if (!autoTick) return undefined
+    if (typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
+      return undefined
+    }
+
+    const source = new EventSource(apiClient.getEventsStreamUrl())
+
+    source.onopen = () => {
+      setSseConnected(true)
+    }
+
+    source.addEventListener('snapshot', (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        if (data.snapshot) setSnapshot(data.snapshot)
+        if (Object.prototype.hasOwnProperty.call(data, 'last_swarm')) {
+          setLastSwarm(data.last_swarm)
+        }
+        if (data.monitor) setMonitorStatus(data.monitor)
+        setSseConnected(true)
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    })
+
+    source.addEventListener('swarm', (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        if (data.swarm) {
+          setLastSwarm(data.swarm)
+          if (data.swarm.snapshot) setSnapshot(data.swarm.snapshot)
+        }
+        if (data.monitor) setMonitorStatus(data.monitor)
+        setSseConnected(true)
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    })
+
+    source.addEventListener('monitor', (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        if (data.monitor) setMonitorStatus(data.monitor)
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    })
+
+    source.onerror = () => {
+      setSseConnected(false)
+    }
+
+    return () => {
+      source.close()
+    }
+  }, [])
+
+  // Read-only polling fallback only when SSE stream is disconnected
+  useEffect(() => {
+    if (sseConnected) return undefined
     const timer = setInterval(async () => {
       if (loadingAction) return
       try {
-        const res = await apiClient.tickSimulation(8)
-        setSnapshot(res.snapshot)
-        if (res.last_swarm) {
-          setLastSwarm(res.last_swarm)
-        }
+        const stateRes = await apiClient.getState()
+        setSnapshot(stateRes.snapshot)
+        if (stateRes.last_swarm) setLastSwarm(stateRes.last_swarm)
+        if (stateRes.monitor) setMonitorStatus(stateRes.monitor)
       } catch {
         // Ignore transient polling failures
       }
-    }, 3500)
+    }, 8000)
     return () => clearInterval(timer)
-  }, [autoTick, loadingAction])
+  }, [sseConnected, loadingAction])
 
   const handleTriggerDisruption = async (disruptionType) => {
     setLoadingAction(disruptionType)
@@ -88,8 +150,22 @@ export function App() {
       const res = await apiClient.resetSimulation()
       setSnapshot(res.snapshot)
       setLastSwarm(null)
+      if (res.monitor) setMonitorStatus(res.monitor)
     } catch (err) {
       setErrorBanner(`Reset failed: ${err.message}`)
+    } finally {
+      setLoadingAction(null)
+    }
+  }
+
+  const handleToggleMonitor = async () => {
+    setLoadingAction('MONITOR')
+    setErrorBanner(null)
+    try {
+      const updated = await apiClient.toggleMonitor()
+      setMonitorStatus(updated)
+    } catch (err) {
+      setErrorBanner(`Auto-Monitor toggle failed: ${err.message}`)
     } finally {
       setLoadingAction(null)
     }
@@ -152,11 +228,14 @@ export function App() {
         health={health}
         weather={snapshot?.weather}
         activeDisruption={snapshot?.active_disruption}
+        monitorStatus={monitorStatus}
+        sseConnected={sseConnected}
         loadingAction={loadingAction}
         executionMode={lastSwarm?.execution_mode}
         onTriggerDisruption={handleTriggerDisruption}
         onReset={handleReset}
         onRunSwarm={handleRunSwarm}
+        onToggleMonitor={handleToggleMonitor}
       />
 
       {errorBanner && (
@@ -178,8 +257,8 @@ export function App() {
         <main className="w-full lg:w-[60%]" aria-label="Tactical Logistics Map Workspace">
           <TacticalMap
             snapshot={snapshot}
-            autoTick={autoTick}
-            onToggleAutoTick={() => setAutoTick((prev) => !prev)}
+            monitorStatus={monitorStatus}
+            sseConnected={sseConnected}
             onStepTick={handleStepTick}
           />
         </main>
@@ -189,6 +268,7 @@ export function App() {
           <SwarmPanel
             snapshot={snapshot}
             lastSwarm={lastSwarm}
+            monitorStatus={monitorStatus}
             loadingAction={loadingAction}
             onApproveDispatch={handleApproveDispatch}
             onOverrideRoute={handleOverrideRoute}

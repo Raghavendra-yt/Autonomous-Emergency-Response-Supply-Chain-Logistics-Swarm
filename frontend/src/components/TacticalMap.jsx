@@ -89,8 +89,8 @@ function DetailBadge({ children, tone = 'neutral' }) {
 
 export function TacticalMap({
   snapshot,
-  autoTick,
-  onToggleAutoTick,
+  monitorStatus,
+  sseConnected,
   onStepTick,
 }) {
   const [selected, setSelected] = useState(null)
@@ -138,19 +138,21 @@ export function TacticalMap({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleAutoTick}
-            aria-label={autoTick ? 'Pause live vehicle movement' : 'Start live vehicle movement'}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
-              autoTick
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border ${
+              sseConnected
                 ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
-                : 'bg-white text-[#3C4043] border-[#DADCE0] hover:bg-[#F1F3F4]'
+                : 'bg-[#F8F9FA] text-[#5F6368] border-[#DADCE0]'
             }`}
+            aria-label={`Telemetry stream mode: ${sseConnected ? 'SSE Live Stream' : 'Read Polling Fallback'}`}
           >
-            {autoTick ? <Pause className="w-3.5 h-3.5" aria-hidden="true" /> : <Play className="w-3.5 h-3.5" aria-hidden="true" />}
-            {autoTick ? 'Live Fleet Motion: ON' : 'Live Fleet Motion: PAUSED'}
-          </button>
+            <span
+              className={`w-2 h-2 rounded-full ${
+                sseConnected ? 'bg-[#1E8E3E]' : 'bg-[#80868B]'
+              }`}
+            />
+            {monitorStatus?.enabled ? 'Autonomous Fleet Stream' : 'Manual Fleet View'}
+          </span>
 
           <button
             type="button"

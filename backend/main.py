@@ -3,32 +3,49 @@
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.agents.orchestrator import SwarmOrchestrator
+from backend.agents.schemas import SwarmCycleResponse
 from backend.api.rate_limiter import SlidingWindowRateLimiter
 from backend.api.routes import router as api_router
-from backend.config import get_settings
+from backend.config import Settings, get_settings
+from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
 from backend.engine.simulator import SimulationEngine
 
 
-def create_app() -> FastAPI:
+def create_app(settings_override: Settings | None = None) -> FastAPI:
     """Create and configure the AegisSwarm FastAPI application instance."""
-    settings = get_settings()
+    settings = settings_override or get_settings()
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
 
+    engine = SimulationEngine()
+    orchestrator = SwarmOrchestrator(engine=engine, settings=settings)
+    broadcaster = EventBroadcaster()
+
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        fastapi_app.state.monitor.start()
+        try:
+            yield
+        finally:
+            await fastapi_app.state.monitor.stop()
+
     app = FastAPI(
         title="AegisSwarm API",
         description=(
             "Autonomous Emergency Response & Supply Chain Logistics Swarm "
-            "powered by Gemini 2.5 Flash/Pro and deterministic constraint solvers."
+            "powered by Gemini and deterministic constraint solvers."
         ),
-        version="1.0.0",
+        version="1.1.0",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -39,11 +56,24 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    engine = SimulationEngine()
-    orchestrator = SwarmOrchestrator(engine=engine, settings=settings)
+    def _on_autonomous_swarm(swarm_res: SwarmCycleResponse) -> None:
+        app.state.last_swarm = swarm_res
 
+    monitor = AutonomousMonitor(
+        engine=engine,
+        orchestrator=orchestrator,
+        broadcaster=broadcaster,
+        enabled=settings.auto_monitor_enabled,
+        interval_seconds=settings.auto_monitor_interval_seconds,
+        cooldown_seconds=20.0,
+        on_swarm_cycle=_on_autonomous_swarm,
+    )
+
+    app.state.settings = settings
     app.state.engine = engine
     app.state.orchestrator = orchestrator
+    app.state.broadcaster = broadcaster
+    app.state.monitor = monitor
     app.state.rate_limiter = SlidingWindowRateLimiter(
         max_requests_per_minute=settings.rate_limit_per_minute
     )

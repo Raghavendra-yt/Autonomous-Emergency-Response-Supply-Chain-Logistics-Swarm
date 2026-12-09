@@ -5,24 +5,38 @@ import {
   CloudRain,
   Construction,
   Play,
+  Radio,
   RotateCcw,
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react'
 
+function formatShortTime(isoString) {
+  if (!isoString) return 'pending'
+  const dt = new Date(isoString)
+  if (Number.isNaN(dt.getTime())) return 'pending'
+  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
 export function TopControlBar({
   health,
   weather,
   activeDisruption,
+  monitorStatus,
+  sseConnected,
   loadingAction,
   executionMode,
   onTriggerDisruption,
   onReset,
   onRunSwarm,
+  onToggleMonitor,
 }) {
   const isBusy = Boolean(loadingAction)
   const isHealthy = health?.status === 'healthy'
   const weatherHigh = (weather?.severity_score || 0) >= 7
+  const monitorOn = monitorStatus?.enabled ?? health?.monitor_enabled ?? true
+  const lastCheckLabel = formatShortTime(monitorStatus?.last_check_at)
+  const lastTriggerReason = monitorStatus?.last_trigger_reason || 'No autonomous trigger yet'
 
   return (
     <header
@@ -99,6 +113,28 @@ export function TopControlBar({
                 <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
                 Weather {weather.severity_score}/10
               </span>
+            )}
+
+            {onToggleMonitor && (
+              <button
+                type="button"
+                onClick={onToggleMonitor}
+                disabled={isBusy}
+                title={`Last check: ${lastCheckLabel} | Last trigger: ${lastTriggerReason}`}
+                aria-label={`Toggle Auto-Monitor (currently ${monitorOn ? 'ON' : 'OFF'})`}
+                aria-pressed={monitorOn}
+                className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer disabled:opacity-60 ${
+                  monitorOn
+                    ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6] hover:bg-[#CEEAD6]'
+                    : 'bg-[#F1F3F4] text-[#5F6368] border-[#DADCE0] hover:bg-[#E8EAED]'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Auto-Monitor: {monitorOn ? 'ON' : 'OFF'}</span>
+                <span className="text-[10px] font-mono opacity-80 hidden sm:inline">
+                  &bull; {sseConnected ? 'SSE' : 'Poll'} &bull; {lastCheckLabel}
+                </span>
+              </button>
             )}
           </div>
         </div>

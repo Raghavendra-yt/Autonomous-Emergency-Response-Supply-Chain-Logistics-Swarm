@@ -59,4 +59,11 @@ export const apiClient = {
     request(`/api/dispatches/${encodeURIComponent(dispatchId)}/reject`, {
       method: 'POST',
     }),
+  getMonitorStatus: () => request('/api/monitor/status'),
+  toggleMonitor: (enabled) =>
+    request('/api/monitor/toggle', {
+      method: 'POST',
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+    }),
+  getEventsStreamUrl: () => `${API_BASE}/api/events/stream`,
 };

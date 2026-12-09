@@ -679,4 +679,110 @@ def test_orchestrator_cache_and_api_rate_limiter() -> None:
     assert "rate limit" in blocked.json()["detail"].lower()
 
 
+def test_autonomous_monitor_triggers_cooldown_and_endpoints() -> None:
+    """Test every AutonomousMonitor trigger condition, 20s cooldown, toggle, and SSE endpoints."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from backend.config import Settings
+    from backend.engine.models import CampSeverity
+    from backend.engine.monitor import AutonomousMonitor, EventBroadcaster
+
+    offline_settings = Settings(gemini_api_key="")
+
+    async def _run_monitor_checks() -> None:
+        # 1. Trigger condition: new BLOCKED edge + vehicle route hazard
+        engine = SimulationEngine()
+        orch = SwarmOrchestrator(engine=engine, settings=offline_settings)
+        spy_orch = MagicMock(wraps=orch)
+        broadcaster = EventBroadcaster()
+        monitor = AutonomousMonitor(
+            engine=engine,
+            orchestrator=spy_orch,
+            broadcaster=broadcaster,
+            enabled=True,
+            interval_seconds=10.0,
+            cooldown_seconds=20.0,
+        )
+
+        # Clean baseline tick -> 0 triggers
+        res_clean = await monitor.run_tick()
+        assert res_clean is None
+        assert spy_orch.run_swarm_cycle.call_count == 0
+
+        # Mutate: BRIDGE_COLLAPSE directly in engine
+        engine.trigger_disruption(DisruptionType.BRIDGE_COLLAPSE)
+        res_bridge = await monitor.run_tick()
+        assert res_bridge is not None
+        assert spy_orch.run_swarm_cycle.call_count == 1
+        assert "Auto-Monitor:" in res_bridge.trigger_reason
+        assert "hazard" in res_bridge.trigger_reason.lower()
+
+        # Immediate second trigger within 20s cooldown must NOT repeat
+        engine.weather.severity_score = 9
+        res_cooldown = await monitor.run_tick()
+        assert res_cooldown is None
+        assert spy_orch.run_swarm_cycle.call_count == 1
+
+        # 2. Weather severity shift >= 2
+        engine.reset()
+        monitor.capture_baseline(reset_cooldown=True)
+        engine.weather.severity_score = 8
+        res_weather = await monitor.run_tick()
+        assert res_weather is not None
+        assert "weather severity" in res_weather.trigger_reason.lower()
+
+        # 3. Low depot stock crossing threshold
+        engine.reset()
+        monitor.capture_baseline(reset_cooldown=True)
+        engine.depots[0].inventory.trauma_kits = 10
+        res_low = await monitor.run_tick()
+        assert res_low is not None
+        assert "low depot stock" in res_low.trigger_reason.lower()
+
+        # 4. Camp demand increase / severity change
+        engine.reset()
+        monitor.capture_baseline(reset_cooldown=True)
+        engine.camps[4].severity = CampSeverity.CRITICAL
+        res_camp = await monitor.run_tick()
+        assert res_camp is not None
+        assert "camp" in res_camp.trigger_reason.lower()
+
+        # 5. Unmet shortfalls with newly available stock
+        engine.reset()
+        for d in engine.depots:
+            d.inventory.water_liters = 2000
+        monitor.capture_baseline(reset_cooldown=True)
+        engine.depots[2].inventory.water_liters += 5000
+        res_replenish = await monitor.run_tick()
+        assert res_replenish is not None
+        assert "stock" in res_replenish.trigger_reason.lower()
+
+    asyncio.run(_run_monitor_checks())
+
+    # 6. Monitor API endpoints (/api/monitor/status, /api/monitor/toggle, /api/events/stream)
+    app = create_app(settings_override=Settings(gemini_api_key="", auto_monitor_enabled=True))
+    with TestClient(app) as client:
+        status_res = client.get("/api/monitor/status")
+        assert status_res.status_code == 200
+        assert status_res.json()["enabled"] is True
+
+        toggle_off = client.post("/api/monitor/toggle", json={"enabled": False})
+        assert toggle_off.status_code == 200
+        assert toggle_off.json()["enabled"] is False
+
+        toggle_on = client.post("/api/monitor/toggle", json={"enabled": True})
+        assert toggle_on.status_code == 200
+        assert toggle_on.json()["enabled"] is True
+
+        # Verify SSE stream yields an initial snapshot event frame cleanly
+        with client.stream("GET", "/api/events/stream?once=true") as stream_res:
+            assert stream_res.status_code == 200
+            assert "text/event-stream" in stream_res.headers["content-type"]
+            lines = [line for line in stream_res.iter_lines()]
+            assert any("event: snapshot" in l for l in lines)
+            assert any("data:" in l for l in lines)
+
+
+
 
