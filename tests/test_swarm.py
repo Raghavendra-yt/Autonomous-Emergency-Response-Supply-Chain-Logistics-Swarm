@@ -1181,6 +1181,8 @@ def test_security_headers_request_id_and_cors_resolution() -> None:
 
 def test_request_validation_and_global_exception_handler() -> None:
     """Ensure Pydantic bounds return 422 and unhandled errors return clean JSON without stack traces."""
+    from unittest.mock import patch
+
     from backend.config import Settings
 
     app = create_app(
@@ -1188,11 +1190,6 @@ def test_request_validation_and_global_exception_handler() -> None:
             gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
         )
     )
-
-    @app.get("/api/_test_boom")
-    def _boom() -> dict[str, str]:
-        raise RuntimeError("sensitive internal stack detail should never leak")
-
     client = TestClient(app, raise_server_exceptions=False)
 
     assert client.post("/api/swarm/dispatch", json={"trigger_reason": "   "}).status_code == 422
@@ -1200,7 +1197,12 @@ def test_request_validation_and_global_exception_handler() -> None:
     assert client.post("/api/simulate/tick", json={"step_pct": 120}).status_code == 422
     assert client.post("/api/dispatches/bad!id/approve").status_code == 422
 
-    boom = client.get("/api/_test_boom")
+    with patch.object(
+        app.state.engine,
+        "get_snapshot",
+        side_effect=RuntimeError("sensitive internal stack detail should never leak"),
+    ):
+        boom = client.get("/api/state")
     assert boom.status_code == 500
     body = boom.json()
     assert body["detail"] == "Internal server error"
@@ -1295,6 +1297,42 @@ def test_admin_api_key_guard_health_readiness_and_metrics() -> None:
     assert mjson["swarm_cycles"] == 1
     assert mjson["fallbacks"] == 1
     assert mjson["avg_latency_ms"] >= 1.0
+
+
+def test_spa_static_serving_and_api_404_isolation(tmp_path) -> None:
+    """Verify FastAPI serves built frontend SPA index/assets without shadowing unknown /api routes."""
+    from backend.config import Settings
+
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>AegisSwarm SPA</body></html>", encoding="utf-8")
+    (assets_dir / "app.js").write_text("console.log('aegis');", encoding="utf-8")
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="", auto_monitor_enabled=False, weather_source="simulated"
+        ),
+        frontend_dist_dir=dist_dir,
+    )
+    client = TestClient(app)
+
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert "AegisSwarm SPA" in root_res.text
+
+    spa_res = client.get("/dashboard/dispatches")
+    assert spa_res.status_code == 200
+    assert "AegisSwarm SPA" in spa_res.text
+
+    asset_res = client.get("/assets/app.js")
+    assert asset_res.status_code == 200
+    assert "console.log('aegis')" in asset_res.text
+
+    api_404 = client.get("/api/does-not-exist")
+    assert api_404.status_code == 404
+    assert api_404.json()["detail"] == "API endpoint not found."
+
 
 
 

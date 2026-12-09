@@ -1,0 +1,32 @@
+services:
+  aegisswarm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      APP_ENV: production
+      LOG_LEVEL: INFO
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      AUTO_MONITOR_ENABLED: ${AUTO_MONITOR_ENABLED:-true}
+      AUTO_MONITOR_INTERVAL_SECONDS: ${AUTO_MONITOR_INTERVAL_SECONDS:-10}
+      WEATHER_SOURCE: ${WEATHER_SOURCE:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_FLASH_MODEL: ${GEMINI_FLASH_MODEL:-gemini-2.5-flash}
+      GEMINI_PRO_MODEL: ${GEMINI_PRO_MODEL:-gemini-2.5-pro}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

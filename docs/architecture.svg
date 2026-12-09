@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="AegisSwarm System Architecture Diagram">
+  <defs>
+    <marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#1A73E8"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#137333"/>
+    </marker>
+    <marker id="arrowAmber" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#8C4B00"/>
+    </marker>
+    <marker id="arrowPurple" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#7B1FA2"/>
+    </marker>
+    <style>
+      .title { font: 700 20px 'Inter', -apple-system, sans-serif; fill: #202124; }
+      .sub { font: 500 12px 'Inter', -apple-system, sans-serif; fill: #5F6368; }
+      .h2 { font: 700 14px 'Inter', -apple-system, sans-serif; fill: #202124; }
+      .cardTitle { font: 700 13px 'Inter', -apple-system, sans-serif; fill: #202124; }
+      .body { font: 400 11.5px 'Inter', -apple-system, sans-serif; fill: #3C4043; }
+      .mono { font: 600 11px 'JetBrains Mono', monospace; fill: #1557B0; }
+      .badgeText { font: 700 10px 'Inter', -apple-system, sans-serif; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1160" height="660" fill="#F8F9FA"/>
+
+  <!-- Header -->
+  <rect x="24" y="18" width="1112" height="58" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1.5"/>
+  <text x="44" y="45" class="title">AegisSwarm — Autonomous Emergency Response &amp; Logistics Swarm Architecture</text>
+  <text x="44" y="64" class="sub">Concurrent Stage 1 + 2-Round Bounded Negotiation + Autonomous Monitor + Deterministic Safety Fallback</text>
+
+  <!-- Layer 1: Frontend -->
+  <rect x="24" y="96" width="245" height="540" rx="12" fill="#FFFFFF" stroke="#1A73E8" stroke-width="1.5"/>
+  <rect x="24" y="96" width="245" height="34" rx="12" fill="#E8F0FE"/>
+  <text x="40" y="118" class="h2">Frontend Command Center</text>
+  <text x="40" y="150" class="mono">frontend/src/ (React 19 + Vite)</text>
+
+  <rect x="38" y="164" width="217" height="72" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="50" y="184" class="cardTitle">TopControlBar &amp; Provenance</text>
+  <text x="50" y="201" class="body">SIMULATED / LIVE / GEMINI / FALLBACK</text>
+  <text x="50" y="218" class="body">3 Disruption Scenarios + Auto-Monitor Toggle</text>
+
+  <rect x="38" y="248" width="217" height="90" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="50" y="268" class="cardTitle">TacticalMap + MapErrorBoundary</text>
+  <text x="50" y="285" class="body">4 Depots, 4 Suppliers, 5 Camps, 6 Trucks</text>
+  <text x="50" y="302" class="body">Safe (#1E8E3E), Caution (#F9AB00), Hazard</text>
+  <text x="50" y="319" class="body">WCAG AA ARIA markers &amp; detail cards</text>
+
+  <rect x="38" y="350" width="217" height="122" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="50" y="370" class="cardTitle">SwarmPanel &amp; HITL Governance</text>
+  <text x="50" y="387" class="body">Honest LLM Tools vs Engine Reads</text>
+  <text x="50" y="404" class="body">Negotiation &amp; Revision Timeline</text>
+  <text x="50" y="421" class="body">Risk &gt; 7 Approve / Override / Reject</text>
+  <text x="50" y="438" class="body">Procurement Orders &amp; Autonomous Feed</text>
+  <text x="50" y="455" class="body">aria-live="polite" status announcements</text>
+
+  <rect x="38" y="486" width="217" height="62" rx="8" fill="#E6F4EA" stroke="#CEEAD6"/>
+  <text x="50" y="506" class="cardTitle">Live SSE + Poll Fallback</text>
+  <text x="50" y="523" class="body">EventSource /api/events/stream</text>
+  <text x="50" y="538" class="body">Optional X-Admin-Key Auth Header</text>
+
+  <rect x="38" y="562" width="217" height="58" rx="8" fill="#FEF7E0" stroke="#FEEFC3"/>
+  <text x="50" y="582" class="cardTitle">Unified Production Serving</text>
+  <text x="50" y="599" class="body">Multi-stage Docker builds dist/ &amp;</text>
+  <text x="50" y="614" class="body">FastAPI serves SPA + API on :8080</text>
+
+  <!-- Layer 2: FastAPI Security & Monitor -->
+  <rect x="300" y="96" width="250" height="540" rx="12" fill="#FFFFFF" stroke="#137333" stroke-width="1.5"/>
+  <rect x="300" y="96" width="250" height="34" rx="12" fill="#E6F4EA"/>
+  <text x="316" y="118" class="h2">FastAPI Hardening &amp; Autonomy</text>
+  <text x="316" y="150" class="mono">backend/main.py + backend/api/</text>
+
+  <rect x="314" y="164" width="222" height="114" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="326" y="184" class="cardTitle">Security &amp; Validation Middleware</text>
+  <text x="326" y="201" class="body">CSP, X-Frame-Options, nosniff, Referrer</text>
+  <text x="326" y="218" class="body">CORS safe resolver + X-Request-ID</text>
+  <text x="326" y="235" class="body">Sanitized JSON Logs (zero secret leaks)</text>
+  <text x="326" y="252" class="body">IP Rate Limiter (HTTP 429) + ADMIN_KEY</text>
+  <text x="326" y="269" class="body">Pydantic extra="forbid" + Error Handler</text>
+
+  <rect x="314" y="292" width="222" height="176" rx="8" fill="#E6F4EA" stroke="#CEEAD6"/>
+  <text x="326" y="312" class="cardTitle">AutonomousMonitor (Lifespan Loop)</text>
+  <text x="326" y="329" class="body">Runs every AUTO_MONITOR_INTERVAL (10s)</text>
+  <text x="326" y="346" class="body">1. Refresh Weather (Open-Meteo / Sim)</text>
+  <text x="326" y="363" class="body">2. Advance EN_ROUTE trucks &amp; orders</text>
+  <text x="326" y="380" class="body">3. Diff 6 trigger signals vs baseline</text>
+  <text x="326" y="397" class="body">   (Hazards, Weather d>=2, Low Stock,</text>
+  <text x="326" y="414" class="body">    Surge, Active Route Impact, Shortfalls)</text>
+  <text x="326" y="431" class="body">4. 20s Cooldown -&gt; Auto Swarm + SSE</text>
+  <text x="326" y="452" class="mono">GET /api/monitor/status | /events/stream</text>
+
+  <rect x="314" y="482" width="222" height="138" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="326" y="502" class="cardTitle">Open-Meteo WeatherProvider</text>
+  <text x="326" y="519" class="body">5s httpx timeout + 5 min TTL cache</text>
+  <text x="326" y="536" class="body">mode = auto | live | simulated</text>
+  <text x="326" y="553" class="body">Simulated disruptions cleanly override</text>
+  <text x="326" y="570" class="body">Readiness: /api/health &amp; /api/metrics</text>
+  <text x="326" y="592" class="mono">weather_source: LIVE | SIMULATED</text>
+
+  <!-- Layer 3: Multi-Agent Collaborative Swarm -->
+  <rect x="582" y="96" width="295" height="540" rx="12" fill="#FFFFFF" stroke="#1557B0" stroke-width="1.5"/>
+  <rect x="582" y="96" width="295" height="34" rx="12" fill="#E8F0FE"/>
+  <text x="598" y="118" class="h2">5-Agent Collaborative Swarm</text>
+  <text x="598" y="150" class="mono">backend/agents/ (Gemini + Fallback)</text>
+
+  <rect x="596" y="164" width="267" height="36" rx="8" fill="#E8F0FE" stroke="#D2E3FC"/>
+  <text x="608" y="186" class="cardTitle">10s SHA-256 World-State Response Cache</text>
+
+  <rect x="596" y="212" width="267" height="114" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="608" y="232" class="cardTitle">Stage 1: Concurrent (ThreadPoolExecutor)</text>
+  <text x="614" y="252" class="body">• Sentinel (gemini-2.5-flash)</text>
+  <text x="614" y="272" class="body">• Inventory &amp; Procurement (flash)</text>
+  <text x="614" y="292" class="body">• Fleet Readiness Tracker (flash)</text>
+  <text x="608" y="314" class="sub">Real LLM tool calls OR engine_reads logged</text>
+
+  <rect x="596" y="338" width="267" height="54" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="608" y="358" class="cardTitle">Stage 2: Safe Route &amp; Risk Optimizer</text>
+  <text x="608" y="376" class="body">A* avoids BLOCKED + scores FLOODED [1..10]</text>
+
+  <rect x="596" y="404" width="267" height="118" rx="8" fill="#FEF7E0" stroke="#F9AB00"/>
+  <text x="608" y="424" class="cardTitle">Stage 3 + Bounded Negotiation (&lt;=2 Rounds)</text>
+  <text x="608" y="442" class="body">Coordinator (gemini-2.5-pro) synthesizes</text>
+  <text x="608" y="459" class="body">validate_dispatch_constraints() checks limits:</text>
+  <text x="608" y="476" class="body">  Fail -&gt; RevisionRequest -&gt; Inventory/Fleet/Router</text>
+  <text x="608" y="493" class="body">  Re-synthesizes -&gt; conflicts_resolved[]</text>
+  <text x="608" y="510" class="body">Risk &gt; 7.0 -&gt; REQUIRES_HUMAN_APPROVAL</text>
+
+  <rect x="596" y="534" width="267" height="86" rx="8" fill="#F1F3F4" stroke="#DADCE0"/>
+  <text x="608" y="554" class="cardTitle">GeminiRunner Resilience</text>
+  <text x="608" y="571" class="body">HttpOptions timeout (ms) + 2x backoff (429/503)</text>
+  <text x="608" y="588" class="body">Env fallback model chain -&gt; Deterministic</text>
+  <text x="608" y="605" class="body">fallback_solvers.py (records fallback_reason)</text>
+
+  <!-- Layer 4: Stateful Constraint Engine -->
+  <rect x="908" y="96" width="228" height="540" rx="12" fill="#FFFFFF" stroke="#7B1FA2" stroke-width="1.5"/>
+  <rect x="908" y="96" width="228" height="34" rx="12" fill="#F3E5F5"/>
+  <text x="924" y="118" class="h2">Stateful Constraint Engine</text>
+  <text x="924" y="150" class="mono">backend/engine/ (Thread-safe)</text>
+
+  <rect x="922" y="164" width="200" height="104" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="934" y="184" class="cardTitle">Regional Grid &amp; Entities</text>
+  <text x="934" y="201" class="body">4 Depots + Reserve Ledger</text>
+  <text x="934" y="218" class="body">4 Telangana Suppliers</text>
+  <text x="934" y="235" class="body">6 Fleet Trucks (2 EN_ROUTE)</text>
+  <text x="934" y="252" class="body">5 Camps + 20 Weighted Edges</text>
+
+  <rect x="922" y="282" width="200" height="114" rx="8" fill="#F8F9FA" stroke="#DADCE0"/>
+  <text x="934" y="302" class="cardTitle">Reserve / Commit / Release</text>
+  <text x="934" y="319" class="body">Risk &gt; 7 reserves Depot stock</text>
+  <text x="934" y="336" class="body">Approve / Override -&gt; Commit</text>
+  <text x="934" y="353" class="body">Reject -&gt; Release + Reset Truck</text>
+  <text x="934" y="370" class="body">Strict stock &gt;= 0 invariant</text>
+  <text x="934" y="387" class="body">External callers get deep copies</text>
+
+  <rect x="922" y="410" width="200" height="104" rx="8" fill="#F3E5F5" stroke="#E1BEE7"/>
+  <text x="934" y="430" class="cardTitle">Supplier Procurement Loop</text>
+  <text x="934" y="447" class="body">Shortfall -&gt; Rank by safe path,</text>
+  <text x="934" y="464" class="body">stock &amp; reliability -&gt; PLACED</text>
+  <text x="934" y="481" class="body">Ticks advance -&gt; RECEIVED</text>
+  <text x="934" y="498" class="body">Credits depot -&gt; Auto closes gap</text>
+
+  <rect x="922" y="528" width="200" height="92" rx="8" fill="#FCE8E6" stroke="#FAD2CF"/>
+  <text x="934" y="548" class="cardTitle">Continuous Safe Graph</text>
+  <text x="934" y="565" class="body">A* strictly forbids BLOCKED</text>
+  <text x="934" y="582" class="body">Continuous risk [1.0..10.0]</text>
+  <text x="934" y="599" class="body">Disruptions mutate graph live</text>
+
+  <!-- Connecting Arrows -->
+  <line x1="269" y1="210" x2="298" y2="210" stroke="#1A73E8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <line x1="298" y1="510" x2="269" y2="510" stroke="#137333" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="550" y1="360" x2="580" y2="360" stroke="#137333" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="877" y1="270" x2="906" y2="270" stroke="#1A73E8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <line x1="906" y1="460" x2="877" y2="460" stroke="#7B1FA2" stroke-width="2" marker-end="url(#arrowPurple)"/>
+</svg>

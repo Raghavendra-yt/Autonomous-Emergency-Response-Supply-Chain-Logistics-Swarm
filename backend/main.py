@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
@@ -26,9 +28,39 @@ from backend.engine.simulator import SimulationEngine
 from backend.engine.weather_provider import WeatherManager
 
 logger = logging.getLogger(__name__)
+DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
-def create_app(settings_override: Settings | None = None) -> FastAPI:
+def _mount_frontend_spa(app: FastAPI, dist_dir: Path) -> None:
+    """Serve pre-built Vite production assets and SPA index fallback when present."""
+    index_file = dist_dir / "index.html"
+    if not dist_dir.is_dir() or not index_file.is_file():
+        return
+
+    resolved_dist = dist_dir.resolve()
+    assets_dir = dist_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_dir)),
+            name="frontend-assets",
+        )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+        if full_path:
+            candidate = (dist_dir / full_path).resolve()
+            if candidate.is_relative_to(resolved_dist) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index_file)
+
+
+def create_app(
+    settings_override: Settings | None = None,
+    frontend_dist_dir: Path | None = None,
+) -> FastAPI:
     """Create and configure the AegisSwarm FastAPI application instance."""
     settings = settings_override or get_settings()
     configure_logging(settings.log_level)
@@ -114,6 +146,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.state.last_swarm = None
 
     app.include_router(api_router)
+    _mount_frontend_spa(app, frontend_dist_dir or DEFAULT_FRONTEND_DIST)
     return app
 
 
