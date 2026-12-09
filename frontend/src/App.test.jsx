@@ -1,7 +1,9 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import axe from 'axe-core'
 import App from './App'
+import { MapErrorBoundary } from './components/MapErrorBoundary'
 import { apiClient } from './api/client'
 
 const mockSnapshot = {
@@ -292,5 +294,53 @@ describe('AegisSwarm Command Center Dashboard', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Network down')
     })
+  })
+
+  it('passes axe accessibility audit and exposes provenance strip & skeleton states', async () => {
+    const { container } = render(<App />)
+
+    // Initial skeleton loading state before data settles
+    expect(screen.getByLabelText('Live Operational KPI Strip Loading')).toHaveAttribute(
+      'aria-busy',
+      'true'
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('AegisSwarm')).toBeInTheDocument()
+    })
+
+    // Telemetry Provenance status strip clearly communicates simulated vs live layers
+    const provenance = screen.getByRole('region', {
+      name: 'Operational Transparency Status Strip',
+    })
+    expect(provenance).toHaveTextContent('SIMULATED')
+    expect(provenance).toHaveTextContent('FALLBACK')
+    expect(provenance).toHaveTextContent('LIVE')
+
+    const audit = await axe.run(container, {
+      rules: {
+        // jsdom does not implement CSS layout / canvas text metrics for color-contrast calculation
+        'color-contrast': { enabled: false },
+      },
+    })
+    expect(audit.violations).toEqual([])
+  })
+
+  it('renders MapErrorBoundary fallback when TacticalMap crashes and supports retry', () => {
+    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {})
+    function BrokenMap() {
+      throw new Error('Leaflet tile failure')
+    }
+
+    render(
+      <MapErrorBoundary>
+        <BrokenMap />
+      </MapErrorBoundary>
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Tactical Map Temporarily Unavailable')
+    expect(screen.getByRole('alert')).toHaveTextContent('Leaflet tile failure')
+    expect(screen.getByLabelText('Reload Tactical Map')).toBeInTheDocument()
+    consoleErr.mockRestore()
   })
 })

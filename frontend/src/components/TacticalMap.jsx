@@ -21,8 +21,8 @@ function createDepotIcon(depot, isSelected) {
     className: 'aegis-div-icon',
     iconSize: [74, 28],
     iconAnchor: [37, 14],
-    html: `<div style="display:flex;align-items:center;gap:4px;background:#1A73E8;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:8px;padding:3px 7px;font-size:11px;font-weight:600;white-space:nowrap;${ring}">
-      <span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:#E8F0FE;"></span>
+    html: `<div role="button" tabindex="0" aria-label="Depot ${depot.name}" style="display:flex;align-items:center;gap:4px;background:#1557B0;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:8px;padding:3px 7px;font-size:11px;font-weight:600;white-space:nowrap;${ring}">
+      <span aria-hidden="true" style="display:inline-block;width:7px;height:7px;border-radius:2px;background:#E8F0FE;"></span>
       <span>${shortId}</span>
     </div>`,
   })
@@ -30,9 +30,9 @@ function createDepotIcon(depot, isSelected) {
 
 function createCampIcon(camp, isSelected) {
   const palette = {
-    CRITICAL: { bg: '#D93025', border: '#FFFFFF', text: '#FFFFFF' },
+    CRITICAL: { bg: '#C5221F', border: '#FFFFFF', text: '#FFFFFF' },
     HIGH: { bg: '#F9AB00', border: '#FFFFFF', text: '#202124' },
-    MODERATE: { bg: '#1967D2', border: '#FFFFFF', text: '#FFFFFF' },
+    MODERATE: { bg: '#1557B0', border: '#FFFFFF', text: '#FFFFFF' },
   }[camp.severity] || { bg: '#5F6368', border: '#FFFFFF', text: '#FFFFFF' }
 
   const shortId = camp.id.replace('CAMP-', '')
@@ -43,8 +43,8 @@ function createCampIcon(camp, isSelected) {
     className: 'aegis-div-icon',
     iconSize: [80, 28],
     iconAnchor: [40, 14],
-    html: `<div style="display:flex;align-items:center;gap:4px;background:${palette.bg};color:${palette.text};border:2px solid ${palette.border};border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;white-space:nowrap;${ring}">
-      <span>+</span>
+    html: `<div role="button" tabindex="0" aria-label="Relief Camp ${camp.name} severity ${camp.severity}" style="display:flex;align-items:center;gap:4px;background:${palette.bg};color:${palette.text};border:2px solid ${palette.border};border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;white-space:nowrap;${ring}">
+      <span aria-hidden="true">+</span>
       <span>${shortId}</span>
     </div>`,
   })
@@ -59,8 +59,8 @@ function createSupplierIcon(supplier, isSelected) {
     className: 'aegis-div-icon',
     iconSize: [74, 26],
     iconAnchor: [37, 13],
-    html: `<div style="display:flex;align-items:center;gap:4px;background:#7B1FA2;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:6px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;${ring}">
-      <span style="display:inline-block;width:6px;height:6px;transform:rotate(45deg);background:#F3E5F5;"></span>
+    html: `<div role="button" tabindex="0" aria-label="Supplier ${supplier.name}" style="display:flex;align-items:center;gap:4px;background:#7B1FA2;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:6px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;${ring}">
+      <span aria-hidden="true" style="display:inline-block;width:6px;height:6px;transform:rotate(45deg);background:#F3E5F5;"></span>
       <span>SUP-${shortId}</span>
     </div>`,
   })
@@ -68,10 +68,10 @@ function createSupplierIcon(supplier, isSelected) {
 
 function createVehicleIcon(vehicle, isSelected) {
   const styleByStatus = {
-    EN_ROUTE: { bg: '#1E8E3E', text: '#FFFFFF', border: '#FFFFFF' },
+    EN_ROUTE: { bg: '#137333', text: '#FFFFFF', border: '#FFFFFF' },
     REROUTING: { bg: '#F9AB00', text: '#202124', border: '#FFFFFF' },
     IDLE: { bg: '#FFFFFF', text: '#3C4043', border: '#5F6368' },
-    DELIVERED: { bg: '#1A73E8', text: '#FFFFFF', border: '#FFFFFF' },
+    DELIVERED: { bg: '#1557B0', text: '#FFFFFF', border: '#FFFFFF' },
   }[vehicle.status] || { bg: '#FFFFFF', text: '#3C4043', border: '#5F6368' }
 
   const ring = isSelected
@@ -81,7 +81,7 @@ function createVehicleIcon(vehicle, isSelected) {
     className: 'aegis-div-icon',
     iconSize: [68, 24],
     iconAnchor: [34, 12],
-    html: `<div style="display:flex;align-items:center;justify-content:center;gap:4px;background:${styleByStatus.bg};color:${styleByStatus.text};border:2px solid ${styleByStatus.border};border-radius:6px;padding:2px 6px;font-size:10px;font-weight:700;font-family:'JetBrains Mono',monospace;white-space:nowrap;${ring}">
+    html: `<div role="button" tabindex="0" aria-label="Vehicle ${vehicle.id} status ${vehicle.status}" style="display:flex;align-items:center;justify-content:center;gap:4px;background:${styleByStatus.bg};color:${styleByStatus.text};border:2px solid ${styleByStatus.border};border-radius:6px;padding:2px 6px;font-size:10px;font-weight:700;font-family:'JetBrains Mono',monospace;white-space:nowrap;${ring}">
       <span>${vehicle.id}</span>
     </div>`,
   })
@@ -91,9 +91,9 @@ function DetailBadge({ children, tone = 'neutral' }) {
   const cls = {
     neutral: 'bg-[#F1F3F4] text-[#3C4043] border-[#DADCE0]',
     safe: 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]',
-    warn: 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]',
+    warn: 'bg-[#FEF7E0] text-[#8C4B00] border-[#FEEFC3]',
     danger: 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF]',
-    blue: 'bg-[#E8F0FE] text-[#1967D2] border-[#D2E3FC]',
+    blue: 'bg-[#E8F0FE] text-[#1557B0] border-[#D2E3FC]',
   }[tone]
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${cls}`}>
@@ -157,7 +157,7 @@ export function TacticalMap({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border ${
               sseConnected
@@ -168,8 +168,9 @@ export function TacticalMap({
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                sseConnected ? 'bg-[#1E8E3E]' : 'bg-[#80868B]'
+                sseConnected ? 'bg-[#137333]' : 'bg-[#5F6368]'
               }`}
+              aria-hidden="true"
             />
             {monitorStatus?.enabled ? 'Autonomous Fleet Stream' : 'Manual Fleet View'}
           </span>
@@ -177,17 +178,29 @@ export function TacticalMap({
           <button
             type="button"
             onClick={onStepTick}
+            disabled={!snapshot}
             aria-label="Advance fleet telemetry"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white text-[#3C4043] border border-[#DADCE0] hover:bg-[#F1F3F4] cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white text-[#3C4043] border border-[#DADCE0] hover:bg-[#F1F3F4] cursor-pointer transition-colors disabled:opacity-60"
           >
-            <FastForward className="w-3.5 h-3.5 text-[#1A73E8]" aria-hidden="true" />
+            <FastForward className="w-3.5 h-3.5 text-[#1557B0]" aria-hidden="true" />
             Step Fleet
           </button>
         </div>
       </div>
 
       {/* Leaflet Canvas */}
-      <div className="relative h-[540px] lg:h-[640px] w-full">
+      <div className="relative h-[380px] sm:h-[520px] lg:h-[640px] w-full">
+        {!snapshot ? (
+          <div
+            className="h-full w-full bg-[#F1F3F4] animate-pulse flex flex-col items-center justify-center gap-2 p-6 text-center"
+            aria-busy="true"
+            aria-label="Loading tactical logistics map"
+          >
+            <div className="w-10 h-10 rounded-full bg-[#E8EAED]" />
+            <div className="h-3.5 w-48 bg-[#DADCE0] rounded" />
+            <div className="h-3 w-64 bg-[#E8EAED] rounded" />
+          </div>
+        ) : (
         <MapContainer
           center={HYDERABAD_CENTER}
           zoom={11}
@@ -272,6 +285,8 @@ export function TacticalMap({
             <Marker
               key={depot.id}
               position={[depot.lat, depot.lng]}
+              alt={`Supply Depot: ${depot.name}`}
+              title={`Supply Depot: ${depot.name}`}
               icon={createDepotIcon(
                 depot,
                 selectedEntity?.type === 'depot' && selectedEntity.item.id === depot.id
@@ -291,6 +306,8 @@ export function TacticalMap({
             <Marker
               key={supplier.id}
               position={[supplier.lat, supplier.lng]}
+              alt={`Regional Supplier: ${supplier.name}`}
+              title={`Regional Supplier: ${supplier.name}`}
               icon={createSupplierIcon(
                 supplier,
                 selectedEntity?.type === 'supplier' && selectedEntity.item.id === supplier.id
@@ -312,6 +329,8 @@ export function TacticalMap({
             <Marker
               key={camp.id}
               position={[camp.lat, camp.lng]}
+              alt={`Relief Camp: ${camp.name} (${camp.severity})`}
+              title={`Relief Camp: ${camp.name} (${camp.severity})`}
               icon={createCampIcon(
                 camp,
                 selectedEntity?.type === 'camp' && selectedEntity.item.id === camp.id
@@ -333,6 +352,8 @@ export function TacticalMap({
             <Marker
               key={vehicle.id}
               position={[vehicle.lat, vehicle.lng]}
+              alt={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
+              title={`Fleet Vehicle: ${vehicle.id} (${vehicle.status})`}
               icon={createVehicleIcon(
                 vehicle,
                 selectedEntity?.type === 'vehicle' && selectedEntity.item.id === vehicle.id
@@ -350,31 +371,33 @@ export function TacticalMap({
             </Marker>
           ))}
         </MapContainer>
+        )}
 
         {/* Map Legend Overlay */}
         <div
-          className="absolute top-3 right-3 z-[400] bg-white/95 backdrop-blur-xs border border-[#DADCE0] rounded-lg px-3 py-2 text-[11px] text-[#3C4043] shadow-sm space-y-1.5"
-          aria-label="Map legend"
+          role="region"
+          aria-label="Map tactical legend"
+          className="absolute top-3 right-3 z-[400] max-w-[175px] sm:max-w-none bg-white/95 backdrop-blur-xs border border-[#DADCE0] rounded-lg px-3 py-2 text-[10px] sm:text-[11px] text-[#3C4043] shadow-sm space-y-1.5"
         >
           <div className="font-semibold text-[#202124] mb-1">Tactical Legend</div>
           <div className="flex items-center gap-2">
-            <span className="w-4 h-1 bg-[#1E8E3E] rounded-full inline-block" />
+            <span className="w-4 h-1 bg-[#1E8E3E] rounded-full inline-block" aria-hidden="true" />
             <span>Safe Route (Risk &le; 7)</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#F9AB00] inline-block" />
+            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#F9AB00] inline-block" aria-hidden="true" />
             <span>Caution / Review Route</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#D93025] inline-block" />
+            <span className="w-4 h-0.5 border-t-2 border-dashed border-[#D93025] inline-block" aria-hidden="true" />
             <span>Flooded / Blocked Road</span>
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-0.5 border-t border-[#ECEFF1]">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#1A73E8] inline-block" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#1557B0] inline-block" aria-hidden="true" />
             <span>Depot</span>
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#7B1FA2] inline-block ml-1" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#7B1FA2] inline-block ml-1" aria-hidden="true" />
             <span>Supplier</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-[#D93025] inline-block ml-1" />
+            <span className="w-2.5 h-2.5 rounded-full bg-[#C5221F] inline-block ml-1" aria-hidden="true" />
             <span>Critical Camp</span>
           </div>
         </div>

@@ -3,6 +3,7 @@ import { AlertCircle } from 'lucide-react'
 
 import { apiClient } from './api/client'
 import { KpiStrip } from './components/KpiStrip'
+import { MapErrorBoundary } from './components/MapErrorBoundary'
 import { SwarmPanel } from './components/SwarmPanel'
 import { TacticalMap } from './components/TacticalMap'
 import { TopControlBar } from './components/TopControlBar'
@@ -223,7 +224,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#202124]">
+    <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#202124] overflow-x-hidden">
       <TopControlBar
         health={health}
         weather={snapshot?.weather}
@@ -250,17 +251,19 @@ export function App() {
         </div>
       )}
 
-      <KpiStrip kpis={snapshot?.kpis} />
+      <KpiStrip kpis={snapshot?.kpis} loading={snapshot === null && !errorBanner} />
 
       <div className="max-w-[1680px] mx-auto w-full px-4 lg:px-6 py-4 flex-1 flex flex-col lg:flex-row gap-4">
         {/* Center-Left Tactical Map (60% width on desktop) */}
         <main className="w-full lg:w-[60%]" aria-label="Tactical Logistics Map Workspace">
-          <TacticalMap
-            snapshot={snapshot}
-            monitorStatus={monitorStatus}
-            sseConnected={sseConnected}
-            onStepTick={handleStepTick}
-          />
+          <MapErrorBoundary>
+            <TacticalMap
+              snapshot={snapshot}
+              monitorStatus={monitorStatus}
+              sseConnected={sseConnected}
+              onStepTick={handleStepTick}
+            />
+          </MapErrorBoundary>
         </main>
 
         {/* Right Live Swarm Reasoning & HITL Panel (40% width on desktop) */}

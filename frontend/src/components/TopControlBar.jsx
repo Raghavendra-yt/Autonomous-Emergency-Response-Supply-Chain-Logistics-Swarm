@@ -37,6 +37,17 @@ export function TopControlBar({
   const monitorOn = monitorStatus?.enabled ?? health?.monitor_enabled ?? true
   const lastCheckLabel = formatShortTime(monitorStatus?.last_check_at)
   const lastTriggerReason = monitorStatus?.last_trigger_reason || 'No autonomous trigger yet'
+  const weatherSource = (weather?.source || health?.weather_source || 'SIMULATED').toUpperCase()
+  const aiStatusToken =
+    executionMode === 'gemini'
+      ? 'GEMINI'
+      : executionMode === 'hybrid'
+        ? 'GEMINI + FALLBACK'
+        : executionMode === 'fallback'
+          ? 'FALLBACK'
+          : health?.gemini_configured
+            ? 'GEMINI READY'
+            : 'FALLBACK'
 
   return (
     <header
@@ -65,7 +76,7 @@ export function TopControlBar({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 ml-0 sm:ml-2">
+          <div className="flex flex-wrap items-center gap-2 ml-0 sm:ml-2">
             <span
               className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${
                 isHealthy
@@ -77,8 +88,9 @@ export function TopControlBar({
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isHealthy ? 'bg-[#1E8E3E]' : 'bg-[#D93025]'
+                  isHealthy ? 'bg-[#137333]' : 'bg-[#C5221F]'
                 }`}
+                aria-hidden="true"
               />
               {isHealthy ? 'System Operational' : 'Backend Offline'}
             </span>
@@ -91,7 +103,7 @@ export function TopControlBar({
                   : 'Deterministic Constraint Solver'
               }`}
             >
-              <Activity className="w-3.5 h-3.5 text-[#1A73E8]" aria-hidden="true" />
+              <Activity className="w-3.5 h-3.5 text-[#1557B0]" aria-hidden="true" />
               {executionMode === 'gemini'
                 ? 'Gemini Live'
                 : executionMode === 'hybrid'
@@ -106,16 +118,14 @@ export function TopControlBar({
                 className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${
                   weatherHigh
                     ? 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF]'
-                    : 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]'
+                    : 'bg-[#FEF7E0] text-[#8C4B00] border-[#FEEFC3]'
                 }`}
-                aria-label={`Weather severity ${weather.severity_score} out of 10 (${
-                  weather.source || health?.weather_source || 'SIMULATED'
-                })`}
+                aria-label={`Weather severity ${weather.severity_score} out of 10 (${weatherSource})`}
               >
                 <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Weather {weather.severity_score}/10</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-white/80 text-[#3C4043] border border-black/10">
-                  {weather.source || health?.weather_source || 'SIMULATED'}
+                <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-white text-[#3C4043] border border-[#DADCE0]">
+                  {weatherSource}
                 </span>
               </span>
             )}
@@ -131,12 +141,12 @@ export function TopControlBar({
                 className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer disabled:opacity-60 ${
                   monitorOn
                     ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6] hover:bg-[#CEEAD6]'
-                    : 'bg-[#F1F3F4] text-[#5F6368] border-[#DADCE0] hover:bg-[#E8EAED]'
+                    : 'bg-[#F1F3F4] text-[#3C4043] border-[#DADCE0] hover:bg-[#E8EAED]'
                 }`}
               >
                 <Radio className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Auto-Monitor: {monitorOn ? 'ON' : 'OFF'}</span>
-                <span className="text-[10px] font-mono opacity-80 hidden sm:inline">
+                <span className="text-[10px] font-mono hidden sm:inline">
                   &bull; {sseConnected ? 'SSE' : 'Poll'} &bull; {lastCheckLabel}
                 </span>
               </button>
@@ -168,8 +178,8 @@ export function TopControlBar({
             aria-label="Simulate Bridge Blockade"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
               activeDisruption === 'BRIDGE_COLLAPSE'
-                ? 'bg-[#E37400] text-white border-[#E37400]'
-                : 'bg-white text-[#B06000] border-[#FEEFC3] hover:bg-[#FEF7E0]'
+                ? 'bg-[#9A3412] text-white border-[#9A3412]'
+                : 'bg-white text-[#8C4B00] border-[#FEEFC3] hover:bg-[#FEF7E0]'
             }`}
           >
             <Construction className="w-3.5 h-3.5" aria-hidden="true" />
@@ -215,6 +225,49 @@ export function TopControlBar({
             {loadingAction === 'SWARM' ? 'Running Swarm...' : 'Run Swarm Cycle'}
           </button>
         </div>
+      </div>
+
+      {/* Explicit Transparency Bar: What is Real vs Simulated */}
+      <div
+        className="max-w-[1680px] mx-auto mt-2.5 pt-2 border-t border-[#ECEFF1] flex flex-wrap items-center gap-2 text-[11px]"
+        role="region"
+        aria-label="Operational Transparency Status Strip"
+      >
+        <span className="font-semibold text-[#3C4043] mr-1">Telemetry Provenance:</span>
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F1F3F4] text-[#3C4043] border border-[#DADCE0] font-mono">
+          <span>Grid &amp; Fleet:</span>
+          <strong>SIMULATED</strong>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono ${
+            weatherSource === 'LIVE'
+              ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
+              : 'bg-[#FEF7E0] text-[#8C4B00] border-[#FEEFC3]'
+          }`}
+        >
+          <span>Weather Feed:</span>
+          <strong>{weatherSource}</strong>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono ${
+            aiStatusToken.includes('GEMINI')
+              ? 'bg-[#E8F0FE] text-[#1557B0] border-[#D2E3FC]'
+              : 'bg-[#F1F3F4] text-[#3C4043] border-[#DADCE0]'
+          }`}
+        >
+          <span>Swarm Engine:</span>
+          <strong>{aiStatusToken}</strong>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono ${
+            monitorOn
+              ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
+              : 'bg-[#F1F3F4] text-[#3C4043] border-[#DADCE0]'
+          }`}
+        >
+          <span>Auto-Monitor Loop:</span>
+          <strong>{monitorOn ? 'LIVE' : 'PAUSED'}</strong>
+        </span>
       </div>
     </header>
   )

@@ -61,7 +61,11 @@ export function SwarmPanel({
             Swarm Reasoning &amp; HITL Control
           </h2>
           {pendingApproval.length > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEF7E0] text-[#B06000] border border-[#FEEFC3]">
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEF7E0] text-[#8C4B00] border border-[#FEEFC3]"
+              role="status"
+              aria-live="polite"
+            >
               <AlertTriangle className="w-3 h-3" aria-hidden="true" />
               {pendingApproval.length} Need Approval
             </span>
@@ -116,22 +120,37 @@ export function SwarmPanel({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto aegis-scroll p-4 space-y-3 bg-[#F8F9FA]">
-        {/* Always surface urgent Human-in-the-Loop approvals prominently at the top */}
-        {pendingApproval.length > 0 && (
-          <div
-            className="bg-[#FEF7E0] border border-[#F9AB00] rounded-xl p-3 space-y-2.5"
-            role="region"
-            aria-label="High-risk dispatches requiring human approval"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B06000]">
-                <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>High-Risk Dispatch Governance (Risk &gt; 7.0)</span>
+        {!snapshot ? (
+          <div className="space-y-2.5" aria-busy="true" aria-label="Loading Swarm Reasoning panel">
+            {[1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="bg-white border border-[#DADCE0] rounded-xl p-3 space-y-2 animate-pulse"
+              >
+                <div className="h-3.5 bg-[#E8EAED] rounded w-2/3" />
+                <div className="h-3 bg-[#F1F3F4] rounded w-1/2" />
               </div>
-              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-white text-[#B06000] border border-[#FEEFC3]">
-                REQUIRES_HUMAN_APPROVAL
-              </span>
-            </div>
+            ))}
+          </div>
+        ) : (
+          <>
+            {/* Always surface urgent Human-in-the-Loop approvals prominently at the top */}
+            {pendingApproval.length > 0 && (
+              <div
+                className="bg-[#FEF7E0] border border-[#F9AB00] rounded-xl p-3 space-y-2.5"
+                role="region"
+                aria-live="polite"
+                aria-label="High-risk dispatches requiring human approval"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#8C4B00]">
+                    <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>High-Risk Dispatch Governance (Risk &gt; 7.0)</span>
+                  </div>
+                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-white text-[#8C4B00] border border-[#FEEFC3]">
+                    REQUIRES_HUMAN_APPROVAL
+                  </span>
+                </div>
 
             {pendingApproval.map((order) => (
               <div
@@ -155,7 +174,7 @@ export function SwarmPanel({
                     disabled={Boolean(loadingAction)}
                     onClick={() => onApproveDispatch(order.dispatch_id)}
                     aria-label={`Approve Dispatch for ${order.vehicle_id}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#1E8E3E] text-white hover:bg-[#137333] transition-colors cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#137333] text-white hover:bg-[#0D652D] transition-colors cursor-pointer disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                     Approve Dispatch
@@ -231,9 +250,14 @@ export function SwarmPanel({
             ) : (
               <>
                 {/* Coordinator Executive Summary */}
-                <div className="bg-white border border-[#D2E3FC] rounded-xl p-3 space-y-1.5">
+                <div
+                  className="bg-white border border-[#D2E3FC] rounded-xl p-3 space-y-1.5"
+                  aria-live="polite"
+                  role="region"
+                  aria-label="Swarm coordinator execution summary"
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1967D2]">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1557B0]">
                       <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Coordinator Decision Rationale</span>
                     </div>
@@ -345,7 +369,7 @@ export function SwarmPanel({
                                   : 'Deterministic Engine Read'}
                               </span>
                               {step.fallback_reason && (
-                                <span className="text-[10px] text-[#B06000] bg-[#FEF7E0] border border-[#FEEFC3] px-2 py-0.5 rounded-full">
+                                <span className="text-[10px] text-[#8C4B00] bg-[#FEF7E0] border border-[#FEEFC3] px-2 py-0.5 rounded-full">
                                   Fallback: {step.fallback_reason}
                                 </span>
                               )}
@@ -432,9 +456,9 @@ export function SwarmPanel({
                     <span
                       className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
                         order.approval_status === 'REQUIRES_HUMAN_APPROVAL'
-                          ? 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]'
+                          ? 'bg-[#FEF7E0] text-[#8C4B00] border-[#FEEFC3]'
                           : order.approval_status === 'OVERRIDDEN'
-                            ? 'bg-[#E8F0FE] text-[#1967D2] border-[#D2E3FC]'
+                            ? 'bg-[#E8F0FE] text-[#1557B0] border-[#D2E3FC]'
                             : 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
                       }`}
                     >
@@ -469,7 +493,7 @@ export function SwarmPanel({
                         type="button"
                         onClick={() => onApproveDispatch(order.dispatch_id)}
                         aria-label={`Approve Dispatch ${order.dispatch_id}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#1E8E3E] text-white hover:bg-[#137333] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#137333] text-white hover:bg-[#0D652D] cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         Approve Dispatch
@@ -555,41 +579,45 @@ export function SwarmPanel({
                 Regional Depot Live Inventory
               </h3>
               <div className="space-y-2">
-                {depots.map((depot) => (
-                  <div
-                    key={depot.id}
-                    className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg p-2.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between font-semibold text-[#202124] mb-1">
-                      <span>{depot.name}</span>
-                      <span className="font-mono text-[10px] text-[#5F6368]">{depot.id}</span>
+                {depots.length === 0 ? (
+                  <p className="text-[11px] text-[#5F6368]">No regional depots loaded.</p>
+                ) : (
+                  depots.map((depot) => (
+                    <div
+                      key={depot.id}
+                      className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg p-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between font-semibold text-[#202124] mb-1">
+                        <span>{depot.name}</span>
+                        <span className="font-mono text-[10px] text-[#5F6368]">{depot.id}</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono text-[11px]">
+                        <div>
+                          <span className="text-[#5F6368] block text-[10px]">Water</span>
+                          {depot.inventory.water_liters}
+                        </div>
+                        <div>
+                          <span className="text-[#5F6368] block text-[10px]">Trauma</span>
+                          <span
+                            className={
+                              depot.inventory.trauma_kits === 0 ? 'text-[#C5221F] font-bold' : ''
+                            }
+                          >
+                            {depot.inventory.trauma_kits}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#5F6368] block text-[10px]">Food</span>
+                          {depot.inventory.food_rations}
+                        </div>
+                        <div>
+                          <span className="text-[#5F6368] block text-[10px]">Gen</span>
+                          {depot.inventory.portable_generators}
+                        </div>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5 font-mono text-[11px]">
-                      <div>
-                        <span className="text-[#5F6368] block text-[10px]">Water</span>
-                        {depot.inventory.water_liters}
-                      </div>
-                      <div>
-                        <span className="text-[#5F6368] block text-[10px]">Trauma</span>
-                        <span
-                          className={
-                            depot.inventory.trauma_kits === 0 ? 'text-[#D93025] font-bold' : ''
-                          }
-                        >
-                          {depot.inventory.trauma_kits}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[#5F6368] block text-[10px]">Food</span>
-                        {depot.inventory.food_rations}
-                      </div>
-                      <div>
-                        <span className="text-[#5F6368] block text-[10px]">Gen</span>
-                        {depot.inventory.portable_generators}
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
@@ -624,18 +652,24 @@ export function SwarmPanel({
               <h3 className="text-xs font-semibold text-[#202124]">
                 Telemetry &amp; Governance Event Log
               </h3>
-              <ul className="space-y-1.5 text-[11px] font-mono text-[#3C4043]">
-                {eventLog.map((entry, idx) => (
-                  <li
-                    key={`${idx}-${entry.slice(0, 20)}`}
-                    className="bg-[#F8F9FA] border border-[#E8EAED] rounded px-2 py-1.5"
-                  >
-                    {entry}
-                  </li>
-                ))}
-              </ul>
+              {eventLog.length === 0 ? (
+                <p className="text-[11px] text-[#5F6368]">No telemetry events recorded yet.</p>
+              ) : (
+                <ul className="space-y-1.5 text-[11px] font-mono text-[#3C4043]">
+                  {eventLog.map((entry, idx) => (
+                    <li
+                      key={`${idx}-${entry.slice(0, 20)}`}
+                      className="bg-[#F8F9FA] border border-[#E8EAED] rounded px-2 py-1.5"
+                    >
+                      {entry}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </aside>
