@@ -6,6 +6,11 @@ import heapq
 import math
 from collections.abc import Iterable
 
+from backend.engine.constants import (
+    MAX_ROUTE_RISK_SCORE,
+    MIN_ROUTE_RISK_SCORE,
+    SEVERE_WEATHER_ROUTING_THRESHOLD,
+)
 from backend.engine.models import RoadEdge, RoadNode, RoadStatus, RouteOption
 
 
@@ -58,7 +63,7 @@ class RoadGraph:
 
         cost = edge.base_time_min
         # Mildly penalize flood-prone corridors as weather severity increases
-        if weather_severity >= 6:
+        if weather_severity >= SEVERE_WEATHER_ROUTING_THRESHOLD:
             cost += edge.flood_risk_level * (weather_severity - 5) * 0.65
 
         if edge.status == RoadStatus.FLOODED:
@@ -84,7 +89,10 @@ class RoadGraph:
     ) -> float:
         """Compute continuous route risk score in [1.0, 10.0] without flat floors."""
         if not edges_used:
-            return round(min(10.0, max(1.0, 1.0 + weather_severity * 0.45)), 2)
+            return round(
+                min(MAX_ROUTE_RISK_SCORE, max(MIN_ROUTE_RISK_SCORE, 1.0 + weather_severity * 0.45)),
+                2,
+            )
 
         edge_count = len(edges_used)
         avg_flood_risk = sum(e.flood_risk_level for e in edges_used) / edge_count
@@ -109,7 +117,7 @@ class RoadGraph:
         length_exposure = min(0.95, total_distance_km * 0.018 + total_eta_min * 0.008)
 
         score = 0.55 + hazard_exposure + flood_penalty + topology_exposure + length_exposure
-        return round(min(10.0, max(1.0, score)), 2)
+        return round(min(MAX_ROUTE_RISK_SCORE, max(MIN_ROUTE_RISK_SCORE, score)), 2)
 
     def _assemble_coordinates(
         self,

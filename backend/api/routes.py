@@ -32,6 +32,7 @@ router = APIRouter(prefix="/api", tags=["AegisSwarm"])
 
 
 def _enforce_rate_limit(request: Request) -> None:
+    """Enforce per-client IP sliding-window rate limits on compute-heavy swarm triggers."""
     limiter: SlidingWindowRateLimiter | None = getattr(
         request.app.state, "rate_limiter", None
     )
@@ -179,22 +180,27 @@ class MonitorToggleRequest(BaseModel):
 
 
 def _get_engine(request: Request) -> SimulationEngine:
+    """Resolve the shared SimulationEngine instance from FastAPI app state."""
     return request.app.state.engine
 
 
 def _get_orchestrator(request: Request) -> SwarmOrchestrator:
+    """Resolve the SwarmOrchestrator instance from FastAPI app state."""
     return request.app.state.orchestrator
 
 
 def _get_monitor(request: Request) -> AutonomousMonitor:
+    """Resolve the AutonomousMonitor instance from FastAPI app state."""
     return request.app.state.monitor
 
 
 def _get_broadcaster(request: Request) -> EventBroadcaster:
+    """Resolve the SSE EventBroadcaster instance from FastAPI app state."""
     return request.app.state.broadcaster
 
 
 def _get_settings_from_request(request: Request) -> Settings:
+    """Resolve application Settings from app state with fallback to environment defaults."""
     return getattr(request.app.state, "settings", None) or get_settings()
 
 

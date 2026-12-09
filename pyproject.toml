@@ -16,7 +16,7 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "C901"]
+select = ["E", "F", "I", "UP", "B", "SIM", "C901", "PIE", "RUF", "PERF", "ARG"]
 ignore = ["E501"]
 
 [tool.ruff.lint.mccabe]

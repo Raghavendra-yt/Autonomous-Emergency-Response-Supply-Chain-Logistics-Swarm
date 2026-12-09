@@ -1479,6 +1479,129 @@ def test_kpi_utilization_accuracy_and_dispatch_sync_lifecycle() -> None:
         assert all(v >= 0 for v in depot["inventory"].values())
 
 
+def test_reset_restores_clean_state_after_every_disruption() -> None:
+    """Resetting after any disruption cleanly restores roads, depot/supplier stock, and baseline KPIs."""
+    from backend.config import Settings
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="",
+            auto_monitor_enabled=False,
+            weather_source="simulated",
+            rate_limit_per_minute=30,
+        )
+    )
+    client = TestClient(app)
+    baseline = client.get("/api/state").json()["snapshot"]
+    baseline_depot_stock = {d["id"]: d["inventory"] for d in baseline["depots"]}
+    baseline_sup_stock = {s["id"]: s["catalogue"] for s in baseline["suppliers"]}
+
+    for disruption in ("FLASH_FLOOD", "BRIDGE_COLLAPSE", "CAMP_SURGE_AND_STOCKOUT"):
+        disrupt_res = client.post(
+            "/api/simulate/disruption",
+            json={"disruption_type": disruption},
+        )
+        assert disrupt_res.status_code == 200
+        assert disrupt_res.json()["snapshot"]["active_disruption"] == disruption
+
+        reset_res = client.post("/api/simulate/reset")
+        assert reset_res.status_code == 200
+        reset_snap = reset_res.json()["snapshot"]
+        assert reset_snap["active_disruption"] is None
+        assert reset_snap["kpis"]["swarm_decision_latency_ms"] == 0
+        assert all(edge["status"] == "OPEN" for edge in reset_snap["edges"])
+        for depot in reset_snap["depots"]:
+            assert depot["inventory"] == baseline_depot_stock[depot["id"]]
+        for supplier in reset_snap["suppliers"]:
+            assert supplier["catalogue"] == baseline_sup_stock[supplier["id"]]
+
+
+def test_zero_stock_and_tight_payload_constraints_never_crash_or_go_negative() -> None:
+    """Empty depot inventories and low truck payload caps yield valid non-negative fallback outputs."""
+    from backend.config import Settings
+
+    engine = SimulationEngine()
+    with engine._lock:
+        for depot in engine.depots:
+            depot.inventory = SupplyBundle(
+                water_liters=0, trauma_kits=0, food_rations=0, portable_generators=0
+            )
+        for vehicle in engine.vehicles:
+            vehicle.max_payload_kg = 50.0
+
+    orch = SwarmOrchestrator(
+        engine=engine,
+        settings=Settings(gemini_api_key="", auto_monitor_enabled=False),
+    )
+    inv_out = solve_inventory_fallback(engine)
+    assert inv_out.allocations == []
+    assert len(inv_out.shortfalls) > 0
+    assert len(inv_out.procurement_orders) > 0
+
+    cycle = orch.run_swarm_cycle(
+        trigger_reason="Zero-Stock Tight-Payload Edge Test",
+        force_fallback=True,
+        use_cache=False,
+    )
+    assert len(cycle.agent_traces) == 5
+    for depot in cycle.snapshot.depots:
+        assert all(val >= 0 for val in depot.inventory.as_dict().values())
+        assert all(val >= 0 for val in depot.reserved.as_dict().values())
+    for supplier in cycle.snapshot.suppliers:
+        assert all(val >= 0 for val in supplier.catalogue.as_dict().values())
+
+
+def test_combined_offline_gemini_and_weather_fallback_end_to_end(monkeypatch) -> None:
+    """When both Open-Meteo is unreachable and GEMINI_API_KEY is unset, full E2E pipeline succeeds."""
+    import httpx
+
+    from backend.config import Settings
+    from backend.engine import weather_provider
+
+    class OfflineHttpxClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def get(self, *_args, **_kwargs):
+            raise httpx.TimeoutException("Open-Meteo unreachable in offline environment")
+
+    monkeypatch.setattr(weather_provider.httpx, "Client", OfflineHttpxClient)
+
+    app = create_app(
+        settings_override=Settings(
+            gemini_api_key="",
+            weather_source="auto",
+            auto_monitor_enabled=False,
+            rate_limit_per_minute=20,
+        )
+    )
+    with TestClient(app) as client:
+        health = client.get("/api/health").json()
+        assert health["gemini_configured"] is False
+        assert health["weather_source"] == "SIMULATED"
+
+        res = client.post(
+            "/api/simulate/disruption",
+            json={"disruption_type": "FLASH_FLOOD"},
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["execution_mode"] == "fallback"
+        assert len(payload["agent_traces"]) == 5
+        blocked_ids = {
+            e["id"] for e in payload["snapshot"]["edges"] if e["status"] == RoadStatus.BLOCKED.value
+        }
+        for order in payload["dispatches"]:
+            assert not (set(order["primary_route"]["edge_ids"]) & blocked_ids)
+
+
+
 
 
 

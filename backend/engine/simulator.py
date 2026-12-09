@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from datetime import UTC, datetime
 
+from backend.engine.constants import FULL_PROGRESS_PCT, HUMAN_APPROVAL_RISK_THRESHOLD
 from backend.engine.graph import RoadGraph
 from backend.engine.models import (
     CampSeverity,
@@ -44,10 +45,10 @@ def _interpolate_polyline(coords: list[list[float]], progress_pct: float) -> tup
         return 17.3850, 78.4867
     if len(coords) == 1 or progress_pct <= 0:
         return coords[0][0], coords[0][1]
-    if progress_pct >= 100:
+    if progress_pct >= FULL_PROGRESS_PCT:
         return coords[-1][0], coords[-1][1]
 
-    ratio = progress_pct / 100.0
+    ratio = progress_pct / FULL_PROGRESS_PCT
     total_segments = len(coords) - 1
     scaled = ratio * total_segments
     seg_idx = min(total_segments - 1, int(scaled))
@@ -437,10 +438,14 @@ class SimulationEngine:
             order.backup_route = safe_backup
             order.route_risk_score = safe_primary.route_risk_score
 
-        needs_approval = order.route_risk_score > 7.0
-        actual_cargo = self._allocate_order_cargo(
-            order, vehicle, depot, camp, is_reroute=is_reroute, needs_approval=needs_approval
-        )
+        needs_approval = order.route_risk_score > HUMAN_APPROVAL_RISK_THRESHOLD
+        if is_reroute:
+            order.stock_committed = True
+            actual_cargo: SupplyBundle | None = vehicle.cargo.model_copy()
+        else:
+            actual_cargo = self._allocate_order_cargo(
+                order, vehicle.max_payload_kg, needs_approval=needs_approval
+            )
         if actual_cargo is None:
             return None
 
@@ -472,27 +477,24 @@ class SimulationEngine:
     def _allocate_order_cargo(
         self,
         order: DispatchOrder,
-        vehicle: Vehicle,
-        depot: Depot,
-        camp: ReliefCamp,
+        max_payload_kg: float,
         *,
-        is_reroute: bool,
         needs_approval: bool,
     ) -> SupplyBundle | None:
-        if is_reroute:
-            order.stock_committed = True
-            return vehicle.cargo.model_copy()
+        """Reserve inventory for human-review dispatches or deduct/commit immediately."""
+        camp = self._get_camp_mut(order.camp_id)
         if needs_approval:
-            reserved = self.reserve_inventory(depot.id, order.cargo, vehicle.max_payload_kg)
+            reserved = self.reserve_inventory(order.depot_id, order.cargo, max_payload_kg)
             order.stock_committed = False
             return None if reserved.is_empty() else reserved
-        deducted = self.clamp_and_deduct_inventory(depot.id, order.cargo, vehicle.max_payload_kg)
+        deducted = self.clamp_and_deduct_inventory(order.depot_id, order.cargo, max_payload_kg)
         if deducted.is_empty():
             return None
-        camp.fulfilled.water_liters += deducted.water_liters
-        camp.fulfilled.trauma_kits += deducted.trauma_kits
-        camp.fulfilled.food_rations += deducted.food_rations
-        camp.fulfilled.portable_generators += deducted.portable_generators
+        if camp is not None:
+            camp.fulfilled.water_liters += deducted.water_liters
+            camp.fulfilled.trauma_kits += deducted.trauma_kits
+            camp.fulfilled.food_rations += deducted.food_rations
+            camp.fulfilled.portable_generators += deducted.portable_generators
         order.stock_committed = True
         return deducted
 
@@ -716,55 +718,63 @@ class SimulationEngine:
                 camp.fulfilled.food_rations += order.items.food_rations
                 camp.fulfilled.portable_generators += order.items.portable_generators
 
+    def _advance_single_vehicle(self, vehicle: Vehicle, step_pct: float) -> None:
+        """Advance an EN_ROUTE vehicle along its route and mark delivery when progress reaches 100%."""
+        if vehicle.status != VehicleStatus.EN_ROUTE or not vehicle.route_coordinates:
+            return
+        vehicle.progress_pct = min(FULL_PROGRESS_PCT, vehicle.progress_pct + step_pct)
+        lat, lng = _interpolate_polyline(vehicle.route_coordinates, vehicle.progress_pct)
+        vehicle.lat = lat
+        vehicle.lng = lng
+        vehicle.position = [lat, lng]
+        remaining_ratio = max(0.0, (FULL_PROGRESS_PCT - vehicle.progress_pct) / FULL_PROGRESS_PCT)
+        vehicle.eta_minutes = round(max(0.0, vehicle.eta_minutes * remaining_ratio), 1)
+        if vehicle.progress_pct < FULL_PROGRESS_PCT:
+            return
+
+        vehicle.status = VehicleStatus.DELIVERED
+        vehicle.eta_minutes = 0.0
+        if vehicle.assigned_camp_id:
+            vehicle.current_node_id = vehicle.assigned_camp_id
+        for order in self.dispatches:
+            if order.vehicle_id == vehicle.id and order.approval_status in (
+                DispatchApprovalStatus.APPROVED,
+                DispatchApprovalStatus.OVERRIDDEN,
+            ):
+                order.approval_status = DispatchApprovalStatus.EXECUTED
+        self._append_log(
+            f"{vehicle.id} completed relief delivery to {vehicle.assigned_camp_id}."
+        )
+
+    def _advance_procurement_orders(self, step_pct: float) -> None:
+        """Advance PLACED/IN_TRANSIT supplier shipments and credit destination depots upon arrival."""
+        proc_step = max(25.0, step_pct * 2.0)
+        for p_order in self.procurement_orders:
+            if p_order.status in (ProcurementStatus.RECEIVED, ProcurementStatus.CANCELLED):
+                continue
+            p_order.progress_pct = min(FULL_PROGRESS_PCT, p_order.progress_pct + proc_step)
+            if p_order.progress_pct >= FULL_PROGRESS_PCT:
+                p_order.status = ProcurementStatus.RECEIVED
+                p_order.eta_minutes = 0.0
+                self._credit_procurement_receipt(p_order)
+                self._append_log(
+                    f"Procurement {p_order.order_id} RECEIVED from {p_order.supplier_name} at "
+                    f"{p_order.destination_name} (+{p_order.quantity} units)."
+                )
+            else:
+                p_order.status = ProcurementStatus.IN_TRANSIT
+                remaining_pct = FULL_PROGRESS_PCT - p_order.progress_pct
+                p_order.eta_minutes = round(
+                    max(0.0, p_order.eta_minutes * (remaining_pct / FULL_PROGRESS_PCT)),
+                    1,
+                )
+
     def advance_fleet_tick(self, step_pct: float = 12.0) -> WorldSnapshot:
         """Advance EN_ROUTE vehicles and active procurement orders along their timelines."""
         with self._lock:
             for vehicle in self.vehicles:
-                if vehicle.status != VehicleStatus.EN_ROUTE or not vehicle.route_coordinates:
-                    continue
-                vehicle.progress_pct = min(100.0, vehicle.progress_pct + step_pct)
-                lat, lng = _interpolate_polyline(vehicle.route_coordinates, vehicle.progress_pct)
-                vehicle.lat = lat
-                vehicle.lng = lng
-                vehicle.position = [lat, lng]
-                remaining_ratio = max(0.0, (100.0 - vehicle.progress_pct) / 100.0)
-                vehicle.eta_minutes = round(max(0.0, vehicle.eta_minutes * remaining_ratio), 1)
-                if vehicle.progress_pct >= 100.0:
-                    vehicle.status = VehicleStatus.DELIVERED
-                    vehicle.eta_minutes = 0.0
-                    if vehicle.assigned_camp_id:
-                        vehicle.current_node_id = vehicle.assigned_camp_id
-                    for order in self.dispatches:
-                        if order.vehicle_id == vehicle.id and order.approval_status in (
-                            DispatchApprovalStatus.APPROVED,
-                            DispatchApprovalStatus.OVERRIDDEN,
-                        ):
-                            order.approval_status = DispatchApprovalStatus.EXECUTED
-                    self._append_log(
-                        f"{vehicle.id} completed relief delivery to {vehicle.assigned_camp_id}."
-                    )
-
-            # Advance active procurement orders smoothly and replenish destination depots on arrival
-            proc_step = max(25.0, step_pct * 2.0)
-            for p_order in self.procurement_orders:
-                if p_order.status in (ProcurementStatus.RECEIVED, ProcurementStatus.CANCELLED):
-                    continue
-                p_order.progress_pct = min(100.0, p_order.progress_pct + proc_step)
-                if p_order.progress_pct >= 100.0:
-                    p_order.status = ProcurementStatus.RECEIVED
-                    p_order.eta_minutes = 0.0
-                    self._credit_procurement_receipt(p_order)
-                    self._append_log(
-                        f"Procurement {p_order.order_id} RECEIVED from {p_order.supplier_name} at "
-                        f"{p_order.destination_name} (+{p_order.quantity} units)."
-                    )
-                else:
-                    p_order.status = ProcurementStatus.IN_TRANSIT
-                    p_order.eta_minutes = round(
-                        max(0.0, p_order.eta_minutes * ((100.0 - p_order.progress_pct) / 100.0)),
-                        1,
-                    )
-
+                self._advance_single_vehicle(vehicle, step_pct)
+            self._advance_procurement_orders(step_pct)
             return self.get_snapshot()
 
     def compute_kpis(self) -> KpiMetrics:

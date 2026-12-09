@@ -10,6 +10,15 @@ from typing import Any, Literal
 
 import httpx
 
+from backend.engine.constants import (
+    FLOOD_WARNING_RAINFALL_MM_HR,
+    FLOOD_WARNING_SEVERITY_MIN,
+    WMO_HEAVY_RAIN_MAX,
+    WMO_HEAVY_RAIN_MIN,
+    WMO_LIGHT_RAIN_MAX,
+    WMO_LIGHT_RAIN_MIN,
+    WMO_THUNDERSTORM_CODE_MIN,
+)
 from backend.engine.models import WeatherTelemetry
 from backend.engine.seed_data import build_seed_weather
 from backend.engine.simulator import SimulationEngine
@@ -38,17 +47,17 @@ def map_open_meteo_to_severity(
     """
     rain_component = min(6.0, max(0.0, rainfall_mm_hr / 12.0))
     wind_component = min(2.0, max(0.0, wind_kph / 35.0))
-    if weather_code >= 95:
+    if weather_code >= WMO_THUNDERSTORM_CODE_MIN:
         code_bonus = 2.0
-    elif 63 <= weather_code <= 82:
+    elif WMO_HEAVY_RAIN_MIN <= weather_code <= WMO_HEAVY_RAIN_MAX:
         code_bonus = 1.0
-    elif 51 <= weather_code <= 61:
+    elif WMO_LIGHT_RAIN_MIN <= weather_code <= WMO_LIGHT_RAIN_MAX:
         code_bonus = 0.5
     else:
         code_bonus = 0.0
 
     raw = 1.0 + rain_component + wind_component + code_bonus
-    return int(round(min(10.0, max(1.0, raw))))
+    return round(min(10.0, max(1.0, raw)))
 
 
 class WeatherProvider(ABC):
@@ -105,7 +114,9 @@ class OpenMeteoProvider(WeatherProvider):
             raise ValueError("Invalid negative weather readings from Open-Meteo.")
 
         severity = map_open_meteo_to_severity(rainfall, wind_kph, weather_code)
-        flood_warning = severity >= 7 or rainfall >= 40.0
+        flood_warning = (
+            severity >= FLOOD_WARNING_SEVERITY_MIN or rainfall >= FLOOD_WARNING_RAINFALL_MM_HR
+        )
         advisory = (
             f"Live Open-Meteo feed (WMO {weather_code}): {rainfall:.1f} mm/hr precipitation, "
             f"{wind_kph:.1f} km/h wind."

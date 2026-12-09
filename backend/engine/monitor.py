@@ -13,6 +13,7 @@ from typing import Any
 
 from backend.agents.orchestrator import SwarmOrchestrator
 from backend.agents.schemas import SwarmCycleResponse
+from backend.engine.constants import WEATHER_DELTA_TRIGGER_THRESHOLD
 from backend.engine.models import RoadStatus, VehicleStatus, WorldSnapshot
 from backend.engine.simulator import SimulationEngine
 
@@ -112,6 +113,7 @@ class AutonomousMonitor:
         self._baseline: MonitorBaseline = self._build_baseline(self.engine.get_snapshot())
 
     def _build_baseline(self, snap: WorldSnapshot) -> MonitorBaseline:
+        """Build a compact state digest for detecting hazard, weather, stock, and demand diffs."""
         hazard_edges = {
             e.id for e in snap.edges if e.status in (RoadStatus.BLOCKED, RoadStatus.FLOODED)
         }
@@ -149,11 +151,12 @@ class AutonomousMonitor:
             self._last_swarm_mono = -10_000.0
 
     def _detect_hazard_and_stock_triggers(self, current: MonitorBaseline) -> list[str]:
+        """Detect newly blocked/flooded corridors, major weather spikes, and low depot stock."""
         triggers: list[str] = []
         new_hazards = sorted(current.hazard_edges - self._baseline.hazard_edges)
         if new_hazards:
             triggers.append(f"New hazard edges ({', '.join(new_hazards[:4])})")
-        if abs(current.weather_severity - self._baseline.weather_severity) >= 2:
+        if abs(current.weather_severity - self._baseline.weather_severity) >= WEATHER_DELTA_TRIGGER_THRESHOLD:
             triggers.append(
                 f"Weather severity shifted {self._baseline.weather_severity}->{current.weather_severity}/10"
             )
@@ -166,6 +169,7 @@ class AutonomousMonitor:
     def _detect_camp_and_vehicle_triggers(
         self, current: MonitorBaseline, current_snap: WorldSnapshot
     ) -> list[str]:
+        """Detect camp severity escalation, demand surges, active routes hitting hazards, and replenishment."""
         triggers: list[str] = []
         for camp_id, cur_sig in current.camp_signatures.items():
             prev_sig = self._baseline.camp_signatures.get(camp_id)
@@ -200,6 +204,33 @@ class AutonomousMonitor:
             current, current_snap
         )
 
+    def _record_autonomous_cycle(
+        self, swarm_result: SwarmCycleResponse, reason: str, now_iso: str
+    ) -> None:
+        """Record monitor audit event, update cooldown timestamp, and publish SSE update."""
+        self._last_swarm_mono = time.monotonic()
+        self.last_trigger_at = now_iso
+        self.last_trigger_reason = reason
+        self.total_autonomous_cycles += 1
+        self.autonomous_events.insert(
+            0,
+            {
+                "timestamp": now_iso,
+                "swarm_id": swarm_result.swarm_id,
+                "trigger_reason": reason,
+                "dispatches_count": len(swarm_result.dispatches),
+                "execution_mode": swarm_result.execution_mode,
+            },
+        )
+        self.autonomous_events = self.autonomous_events[:20]
+        self.capture_baseline(reset_cooldown=False)
+        if self.on_swarm_cycle is not None:
+            self.on_swarm_cycle(swarm_result)
+        self.broadcaster.publish(
+            "swarm",
+            {"swarm": swarm_result.model_dump(), "monitor": self.get_status()},
+        )
+
     async def run_tick(self) -> SwarmCycleResponse | None:
         """Run one monitor cycle: refresh weather, advance fleet, evaluate triggers."""
         now_iso = datetime.now(UTC).isoformat()
@@ -214,50 +245,19 @@ class AutonomousMonitor:
         # Server-driven fleet motion replaces frontend polling timer
         snapshot = await asyncio.to_thread(self.engine.advance_fleet_tick, 8.0)
 
-        swarm_result: SwarmCycleResponse | None = None
-        if self.enabled:
-            triggers = self.detect_triggers(snapshot)
-            if triggers:
-                elapsed = time.monotonic() - self._last_swarm_mono
-                if elapsed >= self.cooldown_seconds:
-                    reason = f"Auto-Monitor: {'; '.join(triggers[:3])}"
-                    swarm_result = await self.orchestrator.run_swarm_cycle_async(
-                        trigger_reason=reason,
-                        use_cache=False,
-                    )
-                    self._last_swarm_mono = time.monotonic()
-                    self.last_trigger_at = now_iso
-                    self.last_trigger_reason = reason
-                    self.total_autonomous_cycles += 1
-                    self.autonomous_events.insert(
-                        0,
-                        {
-                            "timestamp": now_iso,
-                            "swarm_id": swarm_result.swarm_id,
-                            "trigger_reason": reason,
-                            "dispatches_count": len(swarm_result.dispatches),
-                            "execution_mode": swarm_result.execution_mode,
-                        },
-                    )
-                    self.autonomous_events = self.autonomous_events[:20]
-                    self.capture_baseline(reset_cooldown=False)
-                    if self.on_swarm_cycle is not None:
-                        self.on_swarm_cycle(swarm_result)
-                    self.broadcaster.publish(
-                        "swarm",
-                        {
-                            "swarm": swarm_result.model_dump(),
-                            "monitor": self.get_status(),
-                        },
-                    )
-                    return swarm_result
+        triggers = self.detect_triggers(snapshot) if self.enabled else []
+        if triggers and (time.monotonic() - self._last_swarm_mono) >= self.cooldown_seconds:
+            reason = f"Auto-Monitor: {'; '.join(triggers[:3])}"
+            swarm_result = await self.orchestrator.run_swarm_cycle_async(
+                trigger_reason=reason,
+                use_cache=False,
+            )
+            self._record_autonomous_cycle(swarm_result, reason, now_iso)
+            return swarm_result
 
         self.broadcaster.publish(
             "snapshot",
-            {
-                "snapshot": snapshot.model_dump(),
-                "monitor": self.get_status(),
-            },
+            {"snapshot": snapshot.model_dump(), "monitor": self.get_status()},
         )
         return None
 

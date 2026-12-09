@@ -53,22 +53,40 @@ def _is_unsupported_combined_tools_error(exc: Exception) -> bool:
     return "400" in msg or "INVALID_ARGUMENT" in msg or "UNSUPPORTED" in msg
 
 
+_TOKEN_ERROR_MESSAGES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("429", "RESOURCE_EXHAUSTED"), "Gemini rate limit (429) exceeded after retries"),
+    (("503", "UNAVAILABLE"), "Gemini service unavailable (503) after retries"),
+    (("404", "NOT_FOUND"), "Configured Gemini model unavailable (404)"),
+)
+
+
+@dataclass(frozen=True)
+class _ModelAttemptSpec(Generic[T]):
+    """Encapsulated invocation parameters reused across candidate Gemini model attempts."""
+
+    system_instruction: str
+    user_prompt: str
+    tools: list[Callable[..., Any]]
+    output_schema: type[T]
+    start_ns: int
+
+
 def _classify_fallback_reason(exc: Exception | None) -> str:
     """Produce a concise, secret-free diagnostic reason for deterministic fallback."""
     if exc is None:
         return "Deterministic fallback solver selected"
-    if isinstance(exc, (TimeoutError,)) or "TIMEOUT" in str(exc).upper():
-        return f"Gemini request timed out ({type(exc).__name__})"
-    if isinstance(exc, ValidationError) or "JSON" in str(exc).upper():
-        return f"Structured schema/JSON validation failed ({type(exc).__name__})"
-    msg = str(exc)
-    if "429" in msg or "RESOURCE_EXHAUSTED" in msg.upper():
-        return "Gemini rate limit (429) exceeded after retries"
-    if "503" in msg or "UNAVAILABLE" in msg.upper():
-        return "Gemini service unavailable (503) after retries"
-    if "404" in msg or "NOT_FOUND" in msg.upper():
-        return "Configured Gemini model unavailable (404)"
-    return f"Gemini API fallback ({type(exc).__name__})"
+    msg_upper = str(exc).upper()
+    reason = f"Gemini API fallback ({type(exc).__name__})"
+    if isinstance(exc, TimeoutError) or "TIMEOUT" in msg_upper:
+        reason = f"Gemini request timed out ({type(exc).__name__})"
+    elif isinstance(exc, ValidationError) or "JSON" in msg_upper:
+        reason = f"Structured schema/JSON validation failed ({type(exc).__name__})"
+    else:
+        for tokens, label in _TOKEN_ERROR_MESSAGES:
+            if any(tok in msg_upper for tok in tokens):
+                reason = label
+                break
+    return reason
 
 
 class GeminiAgentRunner:
@@ -96,12 +114,14 @@ class GeminiAgentRunner:
             )
 
     def _in_quota_cooldown(self) -> bool:
+        """Return True while the process-local 429 cooldown circuit breaker is active."""
         if self.rate_limit_cooldown_seconds <= 0:
             return False
         with self._cooldown_lock:
             return time.monotonic() < self._quota_cooldown_until
 
     def _activate_quota_cooldown(self) -> None:
+        """Trip the short fast-fallback cooldown timer after repeated 429 rate limits."""
         if self.rate_limit_cooldown_seconds <= 0:
             return
         with self._cooldown_lock:
@@ -119,6 +139,7 @@ class GeminiAgentRunner:
         reason: str,
         start_ns: int,
     ) -> AgentRunResult[T]:
+        """Run the deterministic fallback solver and wrap output in AgentRunResult."""
         result = fallback_fn()
         latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
         return AgentRunResult(
@@ -229,26 +250,22 @@ class GeminiAgentRunner:
 
     def _attempt_candidate_models(
         self,
-        *,
-        model_name: str,
-        system_instruction: str,
-        user_prompt: str,
-        tools: list[Callable[..., Any]],
-        output_schema: type[T],
-        start_ns: int,
+        primary_model: str,
+        spec: _ModelAttemptSpec[T],
     ) -> tuple[AgentRunResult[T] | None, Exception | None]:
+        """Try env-configured candidate models with bounded exponential backoff retries."""
         last_exc: Exception | None = None
-        for candidate_model in self._candidate_models(model_name):
+        for candidate_model in self._candidate_models(primary_model):
             for attempt in range(self.max_retries + 1):
                 try:
                     validated = self._invoke_model_once(
                         candidate_model=candidate_model,
-                        system_instruction=system_instruction,
-                        user_prompt=user_prompt,
-                        tools=tools,
-                        output_schema=output_schema,
+                        system_instruction=spec.system_instruction,
+                        user_prompt=spec.user_prompt,
+                        tools=spec.tools,
+                        output_schema=spec.output_schema,
                     )
-                    latency_ms = max(1, int((time.perf_counter_ns() - start_ns) / 1_000_000))
+                    latency_ms = max(1, int((time.perf_counter_ns() - spec.start_ns) / 1_000_000))
                     return (
                         AgentRunResult(
                             output=validated,
@@ -304,14 +321,14 @@ class GeminiAgentRunner:
                 start_ns,
             )
 
-        success_result, last_exc = self._attempt_candidate_models(
-            model_name=model_name,
+        spec = _ModelAttemptSpec(
             system_instruction=system_instruction,
             user_prompt=user_prompt,
             tools=tools,
             output_schema=output_schema,
             start_ns=start_ns,
         )
+        success_result, last_exc = self._attempt_candidate_models(model_name, spec)
         if success_result is not None:
             return success_result
 

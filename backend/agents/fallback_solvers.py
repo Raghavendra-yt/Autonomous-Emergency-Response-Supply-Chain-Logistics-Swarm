@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from backend.agents.schemas import (
     AllocationItem,
     CoordinatorDispatchDecision,
@@ -18,17 +20,28 @@ from backend.agents.schemas import (
     ShortfallItem,
     VehicleReadiness,
 )
-from backend.engine.graph import haversine_km
+from backend.engine.constants import (
+    DEFAULT_TRUCK_PAYLOAD_CAP_KG,
+    FLOOD_WATCH_RISK_THRESHOLD,
+    HUMAN_APPROVAL_RISK_THRESHOLD,
+    PAYLOAD_SAFETY_MARGIN,
+    PAYLOAD_SCALE_SAFETY_FACTOR,
+)
+from backend.engine.graph import RoadGraph, haversine_km
 from backend.engine.models import (
     CampSeverity,
+    Depot,
     DispatchApprovalStatus,
+    DispatchOrder,
     ProcurementStatus,
     ReliefCamp,
     RoadStatus,
     RouteOption,
     Supplier,
     SupplyBundle,
+    Vehicle,
     VehicleStatus,
+    WorldSnapshot,
 )
 from backend.engine.simulator import SimulationEngine
 
@@ -39,7 +52,20 @@ _SEVERITY_RANK = {
 }
 
 
+@dataclass
+class _CampAllocContext:
+    """Shared allocation lookup state across greedy severity-ordered camp matching."""
+
+    virtual_stock: dict[str, dict[str, int]]
+    depot_map: dict[str, Depot]
+    graph: RoadGraph
+    weather_severity: int
+    payload_caps: dict[tuple[str, str], float]
+    camp_depots_used: dict[str, set[str]]
+
+
 def _to_route_summary(route: RouteOption) -> RoutePlanSummary:
+    """Project an engine RouteOption onto the serializable RoutePlanSummary schema."""
     return RoutePlanSummary(
         node_ids=route.node_ids,
         edge_ids=route.edge_ids,
@@ -57,7 +83,9 @@ def solve_sentinel_fallback(engine: SimulationEngine) -> SentinelOutput:
     blocked_ids = [e.id for e in snap.edges if e.status == RoadStatus.BLOCKED]
     flooded_ids = [e.id for e in snap.edges if e.status == RoadStatus.FLOODED]
     high_risk_ids = [
-        e.id for e in snap.edges if e.flood_risk_level >= 7 and e.status == RoadStatus.OPEN
+        e.id
+        for e in snap.edges
+        if e.flood_risk_level >= FLOOD_WATCH_RISK_THRESHOLD and e.status == RoadStatus.OPEN
     ]
 
     hazard_zones: list[HazardZone] = []
@@ -129,6 +157,7 @@ _STEP_REDUCTIONS = (
 def _extract_payload_caps(
     revision_requests: list[RevisionRequest] | None,
 ) -> dict[tuple[str, str], float]:
+    """Extract strictest Coordinator payload caps per (depot_id, camp_id) pair."""
     caps: dict[tuple[str, str], float] = {}
     for req in revision_requests or []:
         if req.target_agent == "Inventory" and req.max_payload_kg is not None:
@@ -138,7 +167,8 @@ def _extract_payload_caps(
     return caps
 
 
-def _collect_pending_camp_reserved(dispatches: list) -> dict[str, dict[str, int]]:
+def _collect_pending_camp_reserved(dispatches: list[DispatchOrder]) -> dict[str, dict[str, int]]:
+    """Aggregate cargo reserved for pending human review so new dispatches avoid double-counting."""
     pending: dict[str, dict[str, int]] = {}
     for d in dispatches:
         if d.approval_status == DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL and not d.stock_committed:
@@ -154,10 +184,11 @@ def _scale_take_to_payload_cap(
     rem: dict[str, int],
     pair_cap_kg: float,
 ) -> dict[str, int]:
+    """Scale proposed allocation cargo down linearly until total weight fits within payload limits."""
     bundle_weight = SupplyBundle(**take).total_weight_kg()
     if bundle_weight <= pair_cap_kg:
         return take
-    scale = (pair_cap_kg * 0.97) / bundle_weight
+    scale = (pair_cap_kg * PAYLOAD_SCALE_SAFETY_FACTOR) / bundle_weight
     scaled = {k: min(stock[k], rem[k], max(0, int(take[k] * scale))) for k in _BUNDLE_ITEMS}
     for key, step in _STEP_REDUCTIONS:
         while SupplyBundle(**scaled).total_weight_kg() > pair_cap_kg and scaled[key] >= step:
@@ -168,21 +199,20 @@ def _scale_take_to_payload_cap(
 def _allocate_camp_from_depots(
     camp: ReliefCamp,
     rem: dict[str, int],
-    virtual_stock: dict[str, dict[str, int]],
-    depot_map: dict,
-    graph,
-    weather_severity: int,
-    payload_caps: dict[tuple[str, str], float],
-    camp_depots_used: dict[str, set[str]],
+    ctx: _CampAllocContext,
 ) -> list[AllocationItem]:
+    """Allocate depot inventory nearest-safe-route first, spilling across depots if needed."""
+
     def rank_depot(depot_id: str) -> tuple[int, float]:
-        d = depot_map[depot_id]
-        route = graph.find_safe_route(d.node_id, camp.node_id, weather_severity=weather_severity)
+        depot = ctx.depot_map[depot_id]
+        route = ctx.graph.find_safe_route(
+            depot.node_id, camp.node_id, weather_severity=ctx.weather_severity
+        )
         if route is not None:
             return (0, route.eta_minutes)
-        return (1, haversine_km(d.lat, d.lng, camp.lat, camp.lng))
+        return (1, haversine_km(depot.lat, depot.lng, camp.lat, camp.lng))
 
-    ranked_depots = sorted(virtual_stock.keys(), key=rank_depot)
+    ranked_depots = sorted(ctx.virtual_stock.keys(), key=rank_depot)
     camp_allocs: list[AllocationItem] = []
     made_progress = True
 
@@ -191,11 +221,14 @@ def _allocate_camp_from_depots(
         for depot_id in ranked_depots:
             if sum(rem.values()) == 0:
                 break
-            stock = virtual_stock[depot_id]
+            stock = ctx.virtual_stock[depot_id]
             take = {item: min(rem[item], stock[item]) for item in _BUNDLE_ITEMS}
             if sum(take.values()) == 0:
                 continue
-            pair_cap_kg = payload_caps.get((depot_id, camp.id), 5800.0) * 0.96
+            pair_cap_kg = (
+                ctx.payload_caps.get((depot_id, camp.id), DEFAULT_TRUCK_PAYLOAD_CAP_KG)
+                * PAYLOAD_SAFETY_MARGIN
+            )
             take = _scale_take_to_payload_cap(take, stock, rem, pair_cap_kg)
             if sum(take.values()) == 0:
                 continue
@@ -204,25 +237,26 @@ def _allocate_camp_from_depots(
             for k, qty in take.items():
                 stock[k] -= qty
                 rem[k] -= qty
-            camp_depots_used.setdefault(camp.id, set()).add(depot_id)
+            ctx.camp_depots_used.setdefault(camp.id, set()).add(depot_id)
             camp_allocs.append(
                 AllocationItem(
                     camp_id=camp.id,
                     camp_name=camp.name,
                     depot_id=depot_id,
-                    depot_name=depot_map[depot_id].name,
+                    depot_name=ctx.depot_map[depot_id].name,
                     water_liters=take["water_liters"],
                     trauma_kits=take["trauma_kits"],
                     food_rations=take["food_rations"],
                     portable_generators=take["portable_generators"],
                     estimated_weight_kg=SupplyBundle(**take).total_weight_kg(),
-                    priority_reason=f"{camp.severity.value} camp demand matched to {depot_map[depot_id].name}.",
+                    priority_reason=f"{camp.severity.value} camp demand matched to {ctx.depot_map[depot_id].name}.",
                 )
             )
     return camp_allocs
 
 
-def _compute_remaining_deficit(snap, shortfalls: list[ShortfallItem]) -> dict[str, int]:
+def _compute_remaining_deficit(snap: WorldSnapshot, shortfalls: list[ShortfallItem]) -> dict[str, int]:
+    """Subtract active PLACED/IN_TRANSIT procurement orders from total regional shortfalls."""
     deficit = dict.fromkeys(_BUNDLE_ITEMS, 0)
     for sf in shortfalls:
         deficit[sf.item_type] += sf.shortfall_qty
@@ -234,10 +268,11 @@ def _compute_remaining_deficit(snap, shortfalls: list[ShortfallItem]) -> dict[st
 
 
 def _plan_shortfall_procurement(
-    snap,
-    graph,
+    snap: WorldSnapshot,
+    graph: RoadGraph,
     shortfalls: list[ShortfallItem],
 ) -> list[ProcurementPlanItem]:
+    """Select regional suppliers by safe transit time and reliability to close depot shortfalls."""
     if not shortfalls or not snap.suppliers:
         return []
 
@@ -297,10 +332,15 @@ def solve_inventory_fallback(
     """Match camp demands against depot inventory without exceeding stock or payload revisions."""
     snap = engine.get_snapshot()
     graph = engine.get_graph()
-    payload_caps = _extract_payload_caps(revision_requests)
-    virtual_stock = {d.id: d.inventory.as_dict() for d in snap.depots}
-    depot_map = {d.id: d for d in snap.depots}
     pending_by_camp = _collect_pending_camp_reserved(snap.dispatches)
+    alloc_ctx = _CampAllocContext(
+        virtual_stock={d.id: d.inventory.as_dict() for d in snap.depots},
+        depot_map={d.id: d for d in snap.depots},
+        graph=graph,
+        weather_severity=snap.weather.severity_score,
+        payload_caps=_extract_payload_caps(revision_requests),
+        camp_depots_used={},
+    )
 
     sorted_camps = sorted(
         snap.camps,
@@ -309,7 +349,6 @@ def solve_inventory_fallback(
 
     allocations: list[AllocationItem] = []
     shortfalls: list[ShortfallItem] = []
-    camp_depots_used: dict[str, set[str]] = {}
 
     for camp in sorted_camps:
         raw_rem = camp.remaining_demands().as_dict()
@@ -319,32 +358,21 @@ def solve_inventory_fallback(
             continue
 
         original_rem = dict(rem)
-        allocations.extend(
-            _allocate_camp_from_depots(
-                camp,
-                rem,
-                virtual_stock,
-                depot_map,
-                graph,
-                snap.weather.severity_score,
-                payload_caps,
-                camp_depots_used,
+        allocations.extend(_allocate_camp_from_depots(camp, rem, alloc_ctx))
+        shortfalls.extend(
+            ShortfallItem(
+                camp_id=camp.id,
+                item_type=item,
+                requested_qty=original_rem[item],
+                allocated_qty=original_rem[item] - rem[item],
+                shortfall_qty=rem[item],
             )
+            for item in _BUNDLE_ITEMS
+            if rem[item] > 0
         )
-        for item in _BUNDLE_ITEMS:
-            if rem[item] > 0:
-                shortfalls.append(
-                    ShortfallItem(
-                        camp_id=camp.id,
-                        item_type=item,
-                        requested_qty=original_rem[item],
-                        allocated_qty=original_rem[item] - rem[item],
-                        shortfall_qty=rem[item],
-                    )
-                )
 
     procurement_orders = _plan_shortfall_procurement(snap, graph, shortfalls)
-    split_camps = [cid for cid, d_set in camp_depots_used.items() if len(d_set) > 1]
+    split_camps = [cid for cid, d_set in alloc_ctx.camp_depots_used.items() if len(d_set) > 1]
     split_required = len(split_camps) > 0
     rationale = (
         f"Evaluated {len(snap.camps)} relief camps in strict severity order (CRITICAL -> HIGH -> MODERATE). "
@@ -367,12 +395,13 @@ def solve_inventory_fallback(
 
 
 def _score_fleet_vehicle(
-    vehicle,
+    vehicle: Vehicle,
     rejected_vehicles: set[str],
     needed_depots: set[str],
     priority_camps: list[str],
     alloc_by_depot: dict[str, str],
 ) -> tuple[VehicleReadiness, bool, bool]:
+    """Compute heuristic readiness score, actionable flag, and rerouting flag for one vehicle."""
     if vehicle.id in rejected_vehicles:
         return (
             VehicleReadiness(
@@ -476,11 +505,12 @@ def solve_fleet_fallback(
 
 def _route_rerouting_vehicles(
     fleet_output: FleetOutput,
-    vehicle_map: dict,
-    camp_map: dict,
-    graph,
+    vehicle_map: dict[str, Vehicle],
+    camp_map: dict[str, ReliefCamp],
+    graph: RoadGraph,
     weather_severity: int,
 ) -> tuple[list[DispatchRoutePlan], set[str], list[str]]:
+    """Recompute safe A* diversion corridors for mid-journey REROUTING vehicles."""
     plans: list[DispatchRoutePlan] = []
     used: set[str] = set()
     avoided: list[str] = []
@@ -513,32 +543,40 @@ def _route_rerouting_vehicles(
     return plans, used, avoided
 
 
+@dataclass
+class _AllocationRoutingCtx:
+    """Bundled lookups for assigning newly matched inventory allocations to ready vehicles."""
+
+    ready_vehicles: list[Vehicle]
+    camp_map: dict[str, ReliefCamp]
+    depot_map: dict[str, Depot]
+    graph: RoadGraph
+    weather_severity: int
+
+
 def _route_allocation_vehicles(
     inventory_output: InventoryOutput,
-    ready_vehicles: list,
-    camp_map: dict,
-    depot_map: dict,
-    graph,
-    weather_severity: int,
+    ctx: _AllocationRoutingCtx,
 ) -> tuple[list[DispatchRoutePlan], list[str]]:
+    """Assign each depot->camp allocation to a ready truck and plan its safe primary/backup paths."""
     plans: list[DispatchRoutePlan] = []
     avoided: list[str] = []
     for alloc in inventory_output.allocations:
-        if not ready_vehicles:
+        if not ctx.ready_vehicles:
             break
-        camp = camp_map.get(alloc.camp_id)
-        depot = depot_map.get(alloc.depot_id)
+        camp = ctx.camp_map.get(alloc.camp_id)
+        depot = ctx.depot_map.get(alloc.depot_id)
         if camp is None or depot is None:
             continue
         chosen_idx = next(
-            (i for i, veh in enumerate(ready_vehicles) if veh.assigned_depot == alloc.depot_id),
+            (i for i, veh in enumerate(ctx.ready_vehicles) if veh.assigned_depot == alloc.depot_id),
             0,
         )
-        vehicle = ready_vehicles.pop(chosen_idx)
-        primary, backup = graph.find_primary_and_backup_routes(
+        vehicle = ctx.ready_vehicles.pop(chosen_idx)
+        primary, backup = ctx.graph.find_primary_and_backup_routes(
             start_node=depot.node_id,
             end_node=camp.node_id,
-            weather_severity=weather_severity,
+            weather_severity=ctx.weather_severity,
         )
         if primary is None or primary.distance_km > vehicle.fuel_range_km:
             continue
@@ -582,7 +620,14 @@ def solve_routing_fallback(
         and vehicle_map[vr.vehicle_id].status in (VehicleStatus.IDLE, VehicleStatus.DELIVERED)
     ]
     new_plans, new_avoided = _route_allocation_vehicles(
-        inventory_output, ready_vehicles, camp_map, depot_map, graph, sentinel_output.weather_severity_score
+        inventory_output,
+        _AllocationRoutingCtx(
+            ready_vehicles=ready_vehicles,
+            camp_map=camp_map,
+            depot_map=depot_map,
+            graph=graph,
+            weather_severity=sentinel_output.weather_severity_score,
+        ),
     )
     route_plans.extend(new_plans)
     all_avoided.extend(new_avoided)
@@ -616,6 +661,70 @@ def solve_routing_fallback(
     )
 
 
+def _build_decision_for_plan(
+    plan: DispatchRoutePlan,
+    alloc_lookup: dict[tuple[str, str], AllocationItem],
+    vehicle_map: dict[str, Vehicle],
+    depot_map: dict[str, Depot],
+    camp_map: dict[str, ReliefCamp],
+) -> CoordinatorDispatchDecision | None:
+    """Assemble one Coordinator dispatch decision with HITL threshold and rejected alternatives."""
+    vehicle = vehicle_map.get(plan.vehicle_id)
+    depot = depot_map.get(plan.depot_id)
+    camp = camp_map.get(plan.camp_id)
+    if vehicle is None or depot is None or camp is None:
+        return None
+
+    if vehicle.status == VehicleStatus.REROUTING and vehicle.cargo.total_units() > 0:
+        cargo = vehicle.cargo.model_copy()
+        rationale = (
+            f"Mid-journey diversion for {vehicle.id} toward {camp.name} via "
+            f"{' -> '.join(plan.primary_route.node_ids)} (ETA {plan.primary_route.eta_minutes} min, "
+            f"risk {plan.primary_route.route_risk_score}/10), avoiding blocked/flooded corridors."
+        )
+    else:
+        alloc = alloc_lookup.get((plan.depot_id, plan.camp_id))
+        if alloc is None:
+            return None
+        cargo = SupplyBundle(
+            water_liters=alloc.water_liters,
+            trauma_kits=alloc.trauma_kits,
+            food_rations=alloc.food_rations,
+            portable_generators=alloc.portable_generators,
+        )
+        rationale = (
+            f"Dispatched {vehicle.id} from {depot.name} to {camp.severity.value} camp {camp.name} "
+            f"via {' -> '.join(plan.primary_route.node_ids)} ({plan.primary_route.distance_km} km, "
+            f"ETA {plan.primary_route.eta_minutes} min). Chosen corridor minimizes flood exposure "
+            f"(risk {plan.primary_route.route_risk_score}/10) over higher-risk direct riverfront paths."
+        )
+
+    risk_score = plan.primary_route.route_risk_score
+    needs_human = risk_score > HUMAN_APPROVAL_RISK_THRESHOLD
+    rejected = [
+        f"Direct riverfront/arterial shortcut ({h})"
+        for h in plan.avoided_hazards[:2]
+    ]
+    if plan.backup_route:
+        delta_eta = max(0.0, round(plan.backup_route.eta_minutes - plan.primary_route.eta_minutes, 1))
+        rejected.append(f"Backup corridor via {' -> '.join(plan.backup_route.node_ids)} (+{delta_eta} min)")
+
+    return CoordinatorDispatchDecision(
+        vehicle_id=vehicle.id,
+        depot_id=depot.id,
+        camp_id=camp.id,
+        water_liters=cargo.water_liters,
+        trauma_kits=cargo.trauma_kits,
+        food_rations=cargo.food_rations,
+        portable_generators=cargo.portable_generators,
+        route_risk_score=risk_score,
+        requires_human_approval=needs_human,
+        approval_status="REQUIRES_HUMAN_APPROVAL" if needs_human else "APPROVED",
+        alternatives_rejected=rejected or ["Longer Outer Ring Road peripheral detours"],
+        rationale=rationale,
+    )
+
+
 def solve_coordinator_fallback(
     engine: SimulationEngine,
     sentinel_output: SentinelOutput,
@@ -629,15 +738,9 @@ def solve_coordinator_fallback(
     vehicle_map = {v.id: v for v in snap.vehicles}
     depot_map = {d.id: d for d in snap.depots}
     camp_map = {c.id: c for c in snap.camps}
+    alloc_lookup = {(a.depot_id, a.camp_id): a for a in inventory_output.allocations}
 
-    # Index allocations by (depot_id, camp_id)
-    alloc_lookup: dict[tuple[str, str], AllocationItem] = {}
-    for alloc in inventory_output.allocations:
-        alloc_lookup[(alloc.depot_id, alloc.camp_id)] = alloc
-
-    decisions: list[CoordinatorDispatchDecision] = []
     conflicts_resolved: list[str] = []
-
     if inventory_output.split_fulfillment_required:
         conflicts_resolved.append(
             f"Multi-depot split fulfillment activated for {', '.join(inventory_output.split_camps)} due to depot stock constraints."
@@ -651,65 +754,11 @@ def solve_coordinator_fallback(
             f"Diverted around flooded basin segment(s): {', '.join(sentinel_output.flooded_edge_ids)}."
         )
 
+    decisions: list[CoordinatorDispatchDecision] = []
     for plan in routing_output.route_plans:
-        vehicle = vehicle_map.get(plan.vehicle_id)
-        depot = depot_map.get(plan.depot_id)
-        camp = camp_map.get(plan.camp_id)
-        if vehicle is None or depot is None or camp is None:
-            continue
-
-        if vehicle.status == VehicleStatus.REROUTING and vehicle.cargo.total_units() > 0:
-            cargo = vehicle.cargo.model_copy()
-            rationale = (
-                f"Mid-journey diversion for {vehicle.id} toward {camp.name} via "
-                f"{' -> '.join(plan.primary_route.node_ids)} (ETA {plan.primary_route.eta_minutes} min, "
-                f"risk {plan.primary_route.route_risk_score}/10), avoiding blocked/flooded corridors."
-            )
-        else:
-            alloc = alloc_lookup.get((plan.depot_id, plan.camp_id))
-            if alloc is None:
-                continue
-            cargo = SupplyBundle(
-                water_liters=alloc.water_liters,
-                trauma_kits=alloc.trauma_kits,
-                food_rations=alloc.food_rations,
-                portable_generators=alloc.portable_generators,
-            )
-            rationale = (
-                f"Dispatched {vehicle.id} from {depot.name} to {camp.severity.value} camp {camp.name} "
-                f"via {' -> '.join(plan.primary_route.node_ids)} ({plan.primary_route.distance_km} km, "
-                f"ETA {plan.primary_route.eta_minutes} min). Chosen corridor minimizes flood exposure "
-                f"(risk {plan.primary_route.route_risk_score}/10) over higher-risk direct riverfront paths."
-            )
-
-        risk_score = plan.primary_route.route_risk_score
-        needs_human = risk_score > 7.0
-        rejected = [
-            f"Direct riverfront/arterial shortcut ({h})"
-            for h in plan.avoided_hazards[:2]
-        ]
-        if plan.backup_route:
-            rejected.append(
-                f"Backup corridor via {' -> '.join(plan.backup_route.node_ids)} "
-                f"(+{max(0.0, round(plan.backup_route.eta_minutes - plan.primary_route.eta_minutes, 1))} min)"
-            )
-
-        decisions.append(
-            CoordinatorDispatchDecision(
-                vehicle_id=vehicle.id,
-                depot_id=depot.id,
-                camp_id=camp.id,
-                water_liters=cargo.water_liters,
-                trauma_kits=cargo.trauma_kits,
-                food_rations=cargo.food_rations,
-                portable_generators=cargo.portable_generators,
-                route_risk_score=risk_score,
-                requires_human_approval=needs_human,
-                approval_status="REQUIRES_HUMAN_APPROVAL" if needs_human else "APPROVED",
-                alternatives_rejected=rejected or ["Longer Outer Ring Road peripheral detours"],
-                rationale=rationale,
-            )
-        )
+        dec = _build_decision_for_plan(plan, alloc_lookup, vehicle_map, depot_map, camp_map)
+        if dec is not None:
+            decisions.append(dec)
 
     review_count = sum(1 for d in decisions if d.requires_human_approval)
     summary_rationale = (

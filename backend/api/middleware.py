@@ -48,6 +48,7 @@ class StructuredJsonFormatter(logging.Formatter):
     """Formats Python log records as structured single-line JSON with secret redaction."""
 
     def format(self, record: logging.LogRecord) -> str:
+        """Render a log record as single-line JSON with secret redaction."""
         payload: dict[str, Any] = {
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,

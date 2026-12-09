@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from backend.engine.models import SupplyBundle
 from backend.engine.simulator import SimulationEngine
 
 
@@ -231,12 +232,12 @@ class SwarmToolSuite:
             if depot is None or vehicle is None or camp is None:
                 return {"valid": False, "reason": "Invalid depot_id, vehicle_id, or camp_id."}
 
-            requested_weight = (
-                water_liters * 1.0
-                + trauma_kits * 4.5
-                + food_rations * 1.5
-                + portable_generators * 48.0
-            )
+            requested_weight = SupplyBundle(
+                water_liters=max(0, water_liters),
+                trauma_kits=max(0, trauma_kits),
+                food_rations=max(0, food_rations),
+                portable_generators=max(0, portable_generators),
+            ).total_weight_kg()
             stock_ok = (
                 water_liters <= depot.inventory.water_liters
                 and trauma_kits <= depot.inventory.trauma_kits
