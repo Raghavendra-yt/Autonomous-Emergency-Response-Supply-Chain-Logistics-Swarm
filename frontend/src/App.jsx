@@ -133,6 +133,19 @@ export function App() {
     }
   }
 
+  const handleRejectDispatch = async (dispatchId) => {
+    setLoadingAction(`REJECT-${dispatchId}`)
+    setErrorBanner(null)
+    try {
+      const res = await apiClient.rejectDispatch(dispatchId)
+      setSnapshot(res.snapshot)
+    } catch (err) {
+      setErrorBanner(`Dispatch rejection failed: ${err.message}`)
+    } finally {
+      setLoadingAction(null)
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#202124]">
       <TopControlBar
@@ -179,6 +192,7 @@ export function App() {
             loadingAction={loadingAction}
             onApproveDispatch={handleApproveDispatch}
             onOverrideRoute={handleOverrideRoute}
+            onRejectDispatch={handleRejectDispatch}
             onRunSwarm={handleRunSwarm}
           />
         </div>

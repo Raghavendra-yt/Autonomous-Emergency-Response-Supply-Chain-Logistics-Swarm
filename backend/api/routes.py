@@ -193,3 +193,20 @@ def override_dispatch_route(
         request.app.state.last_swarm.snapshot = snapshot
         request.app.state.last_swarm.dispatches = snapshot.dispatches
     return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
+
+
+@router.post("/dispatches/{dispatch_id}/reject", response_model=DispatchActionResponse)
+def reject_dispatch_order(
+    request: Request,
+    dispatch_id: str,
+) -> DispatchActionResponse:
+    """Human operator rejects a dispatch: releases reserved stock, un-credits camp, frees vehicle."""
+    engine = _get_engine(request)
+    updated = engine.reject_dispatch(dispatch_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Dispatch '{dispatch_id}' not found.")
+    snapshot = engine.get_snapshot()
+    if request.app.state.last_swarm is not None:
+        request.app.state.last_swarm.snapshot = snapshot
+        request.app.state.last_swarm.dispatches = snapshot.dispatches
+    return DispatchActionResponse(dispatch=updated, snapshot=snapshot)

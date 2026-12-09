@@ -315,10 +315,6 @@ class SwarmOrchestrator:
             fallback_fn=lambda: solve_sentinel_fallback(self.engine),
             force_fallback=force_fallback,
         )
-        if not sentinel_tools_log:
-            # Ensure deterministic inspection telemetry is recorded even in fallback mode
-            for fn in sentinel_tools:
-                fn()
         modes_seen.add(sentinel_mode)
         traces.append(
             AgentTraceStep(
@@ -327,8 +323,16 @@ class SwarmOrchestrator:
                 role="Sentinel",
                 model_used=self.runner.last_model_used or self.settings.gemini_flash_model,
                 execution_mode=sentinel_mode,  # type: ignore[arg-type]
+                inspection_mode=(
+                    "llm_function_calling"
+                    if sentinel_mode == "gemini"
+                    else "deterministic_engine_read"
+                ),
                 latency_ms=sentinel_ms,
-                tools_called=list(dict.fromkeys(sentinel_tools_log)),
+                tools_called=list(dict.fromkeys(sentinel_tools_log)) if sentinel_mode == "gemini" else [],
+                engine_reads=(
+                    ["engine.weather", "engine.edges"] if sentinel_mode == "fallback" else []
+                ),
                 decision_badges=[
                     f"Weather {sentinel_out.weather_severity_score}/10",
                     f"{len(sentinel_out.blocked_edge_ids)} Blocked",
@@ -340,7 +344,7 @@ class SwarmOrchestrator:
         )
 
         # ------------------------------------------------------------------
-        # Agent 2: Inventory & Supplier Matcher Agent (gemini-2.5-flash)
+        # Agent 2: Inventory & Supplier Matcher Agent
         # ------------------------------------------------------------------
         inv_tools_log: list[str] = []
         inv_tools = self.tool_suite.build_inventory_tools(inv_tools_log)
@@ -360,9 +364,6 @@ class SwarmOrchestrator:
             fallback_fn=lambda: solve_inventory_fallback(self.engine),
             force_fallback=force_fallback,
         )
-        if not inv_tools_log:
-            for fn in inv_tools:
-                fn()
         inv_out = self._sanitize_inventory_output(raw_inv_out)
         modes_seen.add(inv_mode)
         traces.append(
@@ -372,8 +373,18 @@ class SwarmOrchestrator:
                 role="Inventory",
                 model_used=self.runner.last_model_used or self.settings.gemini_flash_model,
                 execution_mode=inv_mode,  # type: ignore[arg-type]
+                inspection_mode=(
+                    "llm_function_calling"
+                    if inv_mode == "gemini"
+                    else "deterministic_engine_read"
+                ),
                 latency_ms=inv_ms,
-                tools_called=list(dict.fromkeys(inv_tools_log)),
+                tools_called=list(dict.fromkeys(inv_tools_log)) if inv_mode == "gemini" else [],
+                engine_reads=(
+                    ["engine.depots", "engine.camps", "engine.graph"]
+                    if inv_mode == "fallback"
+                    else []
+                ),
                 decision_badges=[
                     f"{len(inv_out.allocations)} Allocations",
                     "Split Fulfillment" if inv_out.split_fulfillment_required else "Single-Depot Match",
@@ -385,7 +396,7 @@ class SwarmOrchestrator:
         )
 
         # ------------------------------------------------------------------
-        # Agent 3: Fleet & Telemetry Tracker Agent (gemini-2.5-flash)
+        # Agent 3: Fleet & Telemetry Tracker Agent
         # ------------------------------------------------------------------
         fleet_tools_log: list[str] = []
         fleet_tools = self.tool_suite.build_fleet_tools(fleet_tools_log)
@@ -405,9 +416,6 @@ class SwarmOrchestrator:
             fallback_fn=lambda: solve_fleet_fallback(self.engine, inv_out),
             force_fallback=force_fallback,
         )
-        if not fleet_tools_log:
-            for fn in fleet_tools:
-                fn()
         modes_seen.add(fleet_mode)
         traces.append(
             AgentTraceStep(
@@ -416,8 +424,16 @@ class SwarmOrchestrator:
                 role="Fleet",
                 model_used=self.runner.last_model_used or self.settings.gemini_flash_model,
                 execution_mode=fleet_mode,  # type: ignore[arg-type]
+                inspection_mode=(
+                    "llm_function_calling"
+                    if fleet_mode == "gemini"
+                    else "deterministic_engine_read"
+                ),
                 latency_ms=fleet_ms,
-                tools_called=list(dict.fromkeys(fleet_tools_log)),
+                tools_called=list(dict.fromkeys(fleet_tools_log)) if fleet_mode == "gemini" else [],
+                engine_reads=(
+                    ["engine.vehicles", "engine.depots"] if fleet_mode == "fallback" else []
+                ),
                 decision_badges=[
                     f"{fleet_out.available_count} Actionable Trucks",
                     f"{fleet_out.rerouting_count} Rerouting",
@@ -429,7 +445,7 @@ class SwarmOrchestrator:
         )
 
         # ------------------------------------------------------------------
-        # Agent 4: Safe Route & Risk Optimizer Agent (gemini-2.5-flash)
+        # Agent 4: Safe Route & Risk Optimizer Agent
         # ------------------------------------------------------------------
         route_tools_log: list[str] = []
         route_tools = self.tool_suite.build_routing_tools(route_tools_log)
@@ -452,12 +468,6 @@ class SwarmOrchestrator:
             force_fallback=force_fallback,
         )
         route_out = self._sanitize_routing_output(raw_route_out, sentinel_out, inv_out, fleet_out)
-        if not route_tools_log:
-            route_tools[1]()  # get_road_segments_status()
-            for plan in route_out.route_plans[:4]:
-                route_tools[0](plan.depot_id, plan.camp_id)  # compute_safe_route_between(...)
-            if not route_out.route_plans:
-                route_tools[0]("DEP-SEC", "CAMP-MUSI")
         modes_seen.add(route_mode)
         traces.append(
             AgentTraceStep(
@@ -466,8 +476,18 @@ class SwarmOrchestrator:
                 role="Router",
                 model_used=self.runner.last_model_used or self.settings.gemini_flash_model,
                 execution_mode=route_mode,  # type: ignore[arg-type]
+                inspection_mode=(
+                    "llm_function_calling"
+                    if route_mode == "gemini"
+                    else "deterministic_engine_read"
+                ),
                 latency_ms=route_ms,
-                tools_called=list(dict.fromkeys(route_tools_log)),
+                tools_called=list(dict.fromkeys(route_tools_log)) if route_mode == "gemini" else [],
+                engine_reads=(
+                    ["engine.graph.find_primary_and_backup_routes", "engine.edges"]
+                    if route_mode == "fallback"
+                    else []
+                ),
                 decision_badges=[
                     f"{len(route_out.route_plans)} Safe Paths",
                     f"Top Risk {route_out.primary_route.route_risk_score}/10",
@@ -479,7 +499,7 @@ class SwarmOrchestrator:
         )
 
         # ------------------------------------------------------------------
-        # Agent 5: Swarm Coordinator & Dispatcher Agent (gemini-2.5-pro)
+        # Agent 5: Swarm Coordinator & Dispatcher Agent
         # ------------------------------------------------------------------
         coord_tools_log: list[str] = []
         coord_tools = self.tool_suite.build_coordinator_tools(coord_tools_log)
@@ -488,7 +508,7 @@ class SwarmOrchestrator:
         coord_out, coord_mode, coord_ms = self.runner.run_structured_agent(
             model_name=self.settings.gemini_pro_model,
             system_instruction=(
-                "You are the Swarm Coordinator & Dispatcher Agent (gemini-2.5-pro) for AegisSwarm. "
+                "You are the Swarm Coordinator & Dispatcher Agent for AegisSwarm. "
                 "Synthesize outputs from Sentinel, Inventory, Fleet, and Router agents. Resolve conflicts "
                 "in favor of CRITICAL camps, validate constraints using tools, explain why chosen routes and "
                 "depots beat rejected alternatives, and flag any dispatch with route_risk_score > 7 as REQUIRES_HUMAN_APPROVAL."
@@ -513,18 +533,6 @@ class SwarmOrchestrator:
             ),
             force_fallback=force_fallback,
         )
-        if not coord_tools_log:
-            coord_tools[0]()  # get_world_operational_summary()
-            for dec in coord_out.dispatches[:4]:
-                coord_tools[1](
-                    dec.depot_id,
-                    dec.vehicle_id,
-                    dec.camp_id,
-                    dec.water_liters,
-                    dec.trauma_kits,
-                    dec.food_rations,
-                    dec.portable_generators,
-                )
         modes_seen.add(coord_mode)
 
         # Materialize & apply validated dispatches to simulation engine
@@ -553,8 +561,18 @@ class SwarmOrchestrator:
                 role="Coordinator",
                 model_used=self.runner.last_model_used or self.settings.gemini_pro_model,
                 execution_mode=coord_mode,  # type: ignore[arg-type]
+                inspection_mode=(
+                    "llm_function_calling"
+                    if coord_mode == "gemini"
+                    else "deterministic_engine_read"
+                ),
                 latency_ms=coord_ms,
-                tools_called=list(dict.fromkeys(coord_tools_log)),
+                tools_called=list(dict.fromkeys(coord_tools_log)) if coord_mode == "gemini" else [],
+                engine_reads=(
+                    ["engine.snapshot", "engine.validate_dispatch_constraints"]
+                    if coord_mode == "fallback"
+                    else []
+                ),
                 decision_badges=[
                     f"{len(applied_orders)} Dispatches",
                     f"{review_count} Human Review" if review_count else "All Auto-Cleared",

@@ -154,8 +154,13 @@ class AgentTraceStep(BaseModel):
     role: str
     model_used: str
     execution_mode: Literal["gemini", "fallback"]
+    inspection_mode: Literal["llm_function_calling", "deterministic_engine_read"] = (
+        "deterministic_engine_read"
+    )
+    fallback_reason: str | None = None
     latency_ms: int = Field(ge=0)
     tools_called: list[str] = Field(default_factory=list)
+    engine_reads: list[str] = Field(default_factory=list)
     decision_badges: list[str] = Field(default_factory=list)
     rationale: str
     structured_output: dict[str, Any] = Field(default_factory=dict)

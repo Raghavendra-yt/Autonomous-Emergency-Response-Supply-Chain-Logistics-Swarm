@@ -258,8 +258,11 @@ def test_end_to_end_dispatch_and_disruption_endpoints() -> None:
     assert len(snap["depots"]) == 4
     assert len(snap["vehicles"]) == 6
     assert len(snap["camps"]) == 5
+    assert snap["kpis"]["swarm_decision_latency_ms"] == 0
+    en_route_init = [v for v in snap["vehicles"] if v["status"] == VehicleStatus.EN_ROUTE.value]
+    assert len(en_route_init) >= 2
 
-    # 2. Manual POST /api/swarm/dispatch
+    # 2. Manual POST /api/swarm/dispatch (honest fallback trace verification)
     dispatch_res = client.post("/api/swarm/dispatch", json={"force_fallback": True})
     assert dispatch_res.status_code == 200
     dispatch_body = dispatch_res.json()
@@ -272,7 +275,9 @@ def test_end_to_end_dispatch_and_disruption_endpoints() -> None:
         "Coordinator",
     ]
     for step in dispatch_body["agent_traces"]:
-        assert len(step["tools_called"]) >= 1
+        assert step["inspection_mode"] == "deterministic_engine_read"
+        assert step["tools_called"] == []
+        assert len(step["engine_reads"]) >= 1
 
     # 3. BRIDGE_COLLAPSE triggers mid-journey diversion without using BLOCKED edges
     reset_res = client.post("/api/simulate/reset")
@@ -413,4 +418,101 @@ def test_gemini_runner_handles_structured_output_and_rate_limit_fallback() -> No
     )
     assert fb_mode == "fallback"
     assert fb_out.advisory_summary == "Rate-limit fallback succeeded."
+
+
+def test_continuous_risk_scoring_distinguishes_flooded_and_corridors() -> None:
+    """Risk scoring must be continuous: flooded > dry, >=3 distinct values under FLASH_FLOOD, >7 triggers approval."""
+    engine = SimulationEngine()
+    dry_graph = engine.get_graph()
+    dry_route = dry_graph.find_safe_route("DEP-SEC", "CAMP-MUSI", weather_severity=3)
+    assert dry_route is not None
+
+    # Force a route through flooded segments (block dry exits from JCT-CHD) to verify flooded > dry risk
+    for edge in engine.edges:
+        if edge.is_low_lying:
+            edge.status = RoadStatus.FLOODED
+            edge.flood_risk_level = 9
+        elif edge.id in ("EDGE-TKR-CHD", "EDGE-SEC-CHD"):
+            edge.status = RoadStatus.BLOCKED
+    engine.weather.severity_score = 9
+    flooded_graph = engine.get_graph()
+    forced_flood_route = flooded_graph.find_safe_route(
+        "JCT-CHD", "CAMP-MUSI", weather_severity=9, allow_flooded_fallback=True
+    )
+    assert forced_flood_route is not None
+    assert forced_flood_route.uses_flooded_segments is True
+    assert forced_flood_route.route_risk_score > dry_route.route_risk_score
+
+    # Under FLASH_FLOOD, routes across camps produce >= 3 distinct risk values and >7 triggers approval
+    engine.reset()
+    engine.trigger_disruption(DisruptionType.FLASH_FLOOD)
+    graph = engine.get_graph()
+    camp_risks: list[float] = []
+    for depot_id, camp_id in [
+        ("DEP-HYD-N", "CAMP-PAT"),
+        ("DEP-BHG", "CAMP-GHT"),
+        ("DEP-SHM", "CAMP-IBR"),
+        ("DEP-SHM", "CAMP-MUSI"),
+        ("DEP-BHG", "CAMP-NAG"),
+    ]:
+        route = graph.find_safe_route(depot_id, camp_id, weather_severity=engine.weather.severity_score)
+        assert route is not None
+        assert 1.0 <= route.route_risk_score <= 10.0
+        camp_risks.append(route.route_risk_score)
+
+    assert len(set(camp_risks)) >= 3
+    assert any(r > 7.0 for r in camp_risks)
+
+
+def test_approval_stock_reserve_commit_release_and_safe_copies() -> None:
+    """Pending-approval dispatches reserve stock; approve commits; reject releases and frees vehicle."""
+    app = create_app()
+    client = TestClient(app)
+
+    # Verify public getters return defensive copies
+    engine = app.state.engine
+    depot_copy = engine.get_depot("DEP-SHM")
+    assert depot_copy is not None
+    orig_water = depot_copy.inventory.water_liters
+    depot_copy.inventory.water_liters = 0
+    assert engine.get_depot("DEP-SHM").inventory.water_liters == orig_water
+
+    # Trigger FLASH_FLOOD to generate at least one REQUIRES_HUMAN_APPROVAL dispatch
+    flood_res = client.post(
+        "/api/simulate/disruption",
+        json={"disruption_type": "FLASH_FLOOD", "force_fallback": True},
+    )
+    assert flood_res.status_code == 200
+    snap = flood_res.json()["snapshot"]
+    pending = [
+        d for d in snap["dispatches"]
+        if d["approval_status"] == DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL.value
+    ]
+    assert len(pending) >= 1
+
+    # Find a fresh non-committed pending dispatch (stock_committed == False)
+    fresh_pending = [d for d in pending if d.get("stock_committed") is False]
+    assert len(fresh_pending) >= 1
+    target = fresh_pending[0]
+    depot_before = next(d for d in snap["depots"] if d["id"] == target["depot_id"])
+    assert depot_before["reserved"]["water_liters"] >= target["cargo"]["water_liters"]
+
+    # Rejecting must release reserved stock, keep stock >= 0, and return vehicle to IDLE
+    rej_res = client.post(f"/api/dispatches/{target['dispatch_id']}/reject")
+    assert rej_res.status_code == 200
+    rej_body = rej_res.json()
+    assert rej_body["dispatch"]["approval_status"] == DispatchApprovalStatus.REJECTED.value
+    depot_after = next(
+        d for d in rej_body["snapshot"]["depots"] if d["id"] == target["depot_id"]
+    )
+    assert depot_after["inventory"]["water_liters"] == (
+        depot_before["inventory"]["water_liters"] + target["cargo"]["water_liters"]
+    )
+    assert depot_after["reserved"]["water_liters"] < depot_before["reserved"]["water_liters"]
+    veh_after = next(
+        v for v in rej_body["snapshot"]["vehicles"] if v["id"] == target["vehicle_id"]
+    )
+    assert veh_after["status"] == VehicleStatus.IDLE.value
+    assert veh_after["current_load_kg"] == 0.0
+
 

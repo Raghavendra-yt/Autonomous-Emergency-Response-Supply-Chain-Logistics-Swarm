@@ -57,7 +57,7 @@ class SupplyBundle(BaseModel):
 
 
 class Depot(BaseModel):
-    """Regional emergency supply depot with live inventory."""
+    """Regional emergency supply depot with live and reserved inventory."""
 
     id: str
     name: str
@@ -66,6 +66,7 @@ class Depot(BaseModel):
     lat: float
     lng: float
     inventory: SupplyBundle
+    reserved: SupplyBundle = Field(default_factory=SupplyBundle)
     initial_inventory: SupplyBundle
 
 
@@ -203,6 +204,7 @@ class DispatchApprovalStatus(str, Enum):
     APPROVED = "APPROVED"
     REQUIRES_HUMAN_APPROVAL = "REQUIRES_HUMAN_APPROVAL"
     OVERRIDDEN = "OVERRIDDEN"
+    REJECTED = "REJECTED"
     EXECUTED = "EXECUTED"
 
 
@@ -235,6 +237,7 @@ class DispatchOrder(BaseModel):
     route_risk_score: float = Field(ge=1.0, le=10.0)
     requires_human_approval: bool
     approval_status: DispatchApprovalStatus
+    stock_committed: bool = True
     alternatives_rejected: list[str] = Field(default_factory=list)
     rationale: str
     created_at: str

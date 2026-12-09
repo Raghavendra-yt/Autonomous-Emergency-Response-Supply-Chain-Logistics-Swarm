@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Database,
   GitBranch,
   Play,
   Route,
   ShieldAlert,
   Sparkles,
   Wrench,
+  XCircle,
 } from 'lucide-react'
 
 const AGENT_LABELS = [
@@ -27,6 +29,7 @@ export function SwarmPanel({
   loadingAction,
   onApproveDispatch,
   onOverrideRoute,
+  onRejectDispatch,
   onRunSwarm,
 }) {
   const [activeTab, setActiveTab] = useState('reasoning')
@@ -37,7 +40,7 @@ export function SwarmPanel({
     (d) => d.approval_status === 'REQUIRES_HUMAN_APPROVAL'
   )
   const activeDispatches = dispatches.filter(
-    (d) => d.approval_status !== 'EXECUTED'
+    (d) => d.approval_status !== 'EXECUTED' && d.approval_status !== 'REJECTED'
   )
   const traces = lastSwarm?.agent_traces || []
   const depots = snapshot?.depots || []
@@ -165,6 +168,18 @@ export function SwarmPanel({
                     <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
                     Override Route
                   </button>
+                  {onRejectDispatch && (
+                    <button
+                      type="button"
+                      disabled={Boolean(loadingAction)}
+                      onClick={() => onRejectDispatch(order.dispatch_id)}
+                      aria-label={`Reject Dispatch for ${order.vehicle_id}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white text-[#C5221F] border border-[#FAD2CF] hover:bg-[#FCE8E6] transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      Reject Dispatch
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -284,19 +299,53 @@ export function SwarmPanel({
 
                         {isOpen && (
                           <div className="px-3 pb-3 pt-1 border-t border-[#ECEFF1] space-y-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                  step.inspection_mode === 'llm_function_calling'
+                                    ? 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]'
+                                    : 'bg-[#F1F3F4] text-[#3C4043] border-[#DADCE0]'
+                                }`}
+                              >
+                                {step.inspection_mode === 'llm_function_calling'
+                                  ? 'LLM Function Calling'
+                                  : 'Deterministic Engine Read'}
+                              </span>
+                              {step.fallback_reason && (
+                                <span className="text-[10px] text-[#B06000] bg-[#FEF7E0] border border-[#FEEFC3] px-2 py-0.5 rounded-full">
+                                  Fallback: {step.fallback_reason}
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[#3C4043] leading-relaxed">{step.rationale}</p>
                             {step.tools_called?.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#5F6368]">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#137333]">
                                   <Wrench className="w-3 h-3" aria-hidden="true" />
-                                  Tools:
+                                  LLM Tools Called:
                                 </span>
                                 {step.tools_called.map((tool) => (
                                   <code
                                     key={tool}
-                                    className="text-[10px] bg-[#F1F3F4] text-[#1967D2] px-1.5 py-0.5 rounded border border-[#E8EAED]"
+                                    className="text-[10px] bg-[#E6F4EA] text-[#137333] px-1.5 py-0.5 rounded border border-[#CEEAD6]"
                                   >
                                     {tool}
+                                  </code>
+                                ))}
+                              </div>
+                            )}
+                            {step.engine_reads?.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#5F6368]">
+                                  <Database className="w-3 h-3" aria-hidden="true" />
+                                  Engine Reads:
+                                </span>
+                                {step.engine_reads.map((readItem) => (
+                                  <code
+                                    key={readItem}
+                                    className="text-[10px] bg-[#F1F3F4] text-[#3C4043] px-1.5 py-0.5 rounded border border-[#E8EAED]"
+                                  >
+                                    {readItem}
                                   </code>
                                 ))}
                               </div>
@@ -402,6 +451,17 @@ export function SwarmPanel({
                       >
                         <Route className="w-3.5 h-3.5" aria-hidden="true" />
                         Override Route
+                      </button>
+                    )}
+                    {onRejectDispatch && (
+                      <button
+                        type="button"
+                        onClick={() => onRejectDispatch(order.dispatch_id)}
+                        aria-label={`Reject Dispatch ${order.dispatch_id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white text-[#C5221F] border border-[#FAD2CF] hover:bg-[#FCE8E6] cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        Reject Dispatch
                       </button>
                     )}
                   </div>

@@ -82,23 +82,34 @@ class RoadGraph:
         edges_used: list[RoadEdge],
         weather_severity: int,
     ) -> float:
-        """Calculate normalized route risk score in [1.0, 10.0]."""
+        """Compute continuous route risk score in [1.0, 10.0] without flat floors."""
         if not edges_used:
-            return round(min(10.0, max(1.0, weather_severity * 0.6)), 2)
+            return round(min(10.0, max(1.0, 1.0 + weather_severity * 0.45)), 2)
 
-        avg_flood_risk = sum(e.flood_risk_level for e in edges_used) / len(edges_used)
+        edge_count = len(edges_used)
+        avg_flood_risk = sum(e.flood_risk_level for e in edges_used) / edge_count
         max_flood_risk = max(e.flood_risk_level for e in edges_used)
         flooded_count = sum(1 for e in edges_used if e.status == RoadStatus.FLOODED)
+        low_lying_ratio = sum(1 for e in edges_used if e.is_low_lying) / edge_count
+        arterial_ratio = sum(1 for e in edges_used if e.is_primary_arterial) / edge_count
+        total_distance_km = sum(e.distance_km for e in edges_used)
+        total_eta_min = sum(self._edge_eta_minutes(e, weather_severity) for e in edges_used)
 
-        # Blend road vulnerability with live meteorological severity
-        base_risk = 0.48 * avg_flood_risk + 0.22 * max_flood_risk + 0.30 * weather_severity
-        if flooded_count > 0:
-            base_risk = max(base_risk, 6.8) + min(2.2, flooded_count * 1.1)
-        elif weather_severity >= 8 and max_flood_risk >= 6:
-            # High-risk low-lying corridors during severe storms warrant human oversight
-            base_risk = max(base_risk, 7.25)
+        # Flood vulnerability amplifies nonlinearly as storm severity escalates
+        flood_weight = 0.14 + 0.032 * weather_severity
+        hazard_exposure = (
+            flood_weight * (avg_flood_risk + max_flood_risk)
+            + 0.28 * weather_severity
+        )
+        flood_penalty = flooded_count * 1.35
+        topology_exposure = (
+            low_lying_ratio * (0.45 + 0.08 * weather_severity)
+            + arterial_ratio * (0.35 + 0.05 * weather_severity)
+        )
+        length_exposure = min(0.95, total_distance_km * 0.018 + total_eta_min * 0.008)
 
-        return round(min(10.0, max(1.0, base_risk)), 2)
+        score = 0.55 + hazard_exposure + flood_penalty + topology_exposure + length_exposure
+        return round(min(10.0, max(1.0, score)), 2)
 
     def _assemble_coordinates(
         self,

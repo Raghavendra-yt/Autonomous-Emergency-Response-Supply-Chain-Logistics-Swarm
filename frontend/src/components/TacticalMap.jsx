@@ -208,7 +208,12 @@ export function TacticalMap({
 
           {/* Active Dispatch Corridors (Safe = Emerald #1E8E3E, Caution = Amber #F9AB00) */}
           {dispatches
-            .filter((d) => d.approval_status !== 'EXECUTED' && d.primary_route?.coordinates?.length > 1)
+            .filter(
+              (d) =>
+                d.approval_status !== 'EXECUTED' &&
+                d.approval_status !== 'REJECTED' &&
+                d.primary_route?.coordinates?.length > 1
+            )
             .map((order) => {
               const isCaution =
                 order.route_risk_score > 7.0 ||

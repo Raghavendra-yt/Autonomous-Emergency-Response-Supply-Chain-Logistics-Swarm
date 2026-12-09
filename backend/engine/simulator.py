@@ -66,7 +66,7 @@ class SimulationEngine:
         self.dispatches: list[DispatchOrder] = []
         self.weather: WeatherTelemetry = build_seed_weather()
         self.active_disruption: str | None = None
-        self.last_swarm_latency_ms: int = 142
+        self.last_swarm_latency_ms: int = 0
         self.event_log: list[str] = []
         self.reset()
 
@@ -80,11 +80,11 @@ class SimulationEngine:
             self.vehicles, self.dispatches = build_seed_vehicles(self.nodes)
             self.weather = build_seed_weather()
             self.active_disruption = None
-            self.last_swarm_latency_ms = 142
+            self.last_swarm_latency_ms = 0
             self.event_log = [
                 "System initialized with Hyderabad & Telangana regional logistics grid.",
-                "TRK-01 en route from Secunderabad to Musi Riverfront Camp via Chaderghat Bridge.",
-                "TRK-02 en route from Hyderabad North to Patancheru Industrial Camp.",
+                "TRK-01 en route from Secunderabad to Musi Riverfront Camp via Amberpet-Chaderghat Bridge.",
+                "TRK-05 en route from Secunderabad to Nagole Basin Shelter via Tank Bund Arterial Highway.",
             ]
             return self.get_snapshot()
 
@@ -104,26 +104,41 @@ class SimulationEngine:
                 edges=[e.model_copy() for e in self.edges],
             )
 
+    def _get_depot_mut(self, depot_id: str) -> Depot | None:
+        for d in self.depots:
+            if d.id == depot_id:
+                return d
+        return None
+
+    def _get_camp_mut(self, camp_id: str) -> ReliefCamp | None:
+        for c in self.camps:
+            if c.id == camp_id:
+                return c
+        return None
+
+    def _get_vehicle_mut(self, vehicle_id: str) -> Vehicle | None:
+        for v in self.vehicles:
+            if v.id == vehicle_id:
+                return v
+        return None
+
     def get_depot(self, depot_id: str) -> Depot | None:
+        """Return a thread-safe deep copy of the depot."""
         with self._lock:
-            for d in self.depots:
-                if d.id == depot_id:
-                    return d
-            return None
+            depot = self._get_depot_mut(depot_id)
+            return depot.model_copy(deep=True) if depot is not None else None
 
     def get_camp(self, camp_id: str) -> ReliefCamp | None:
+        """Return a thread-safe deep copy of the relief camp."""
         with self._lock:
-            for c in self.camps:
-                if c.id == camp_id:
-                    return c
-            return None
+            camp = self._get_camp_mut(camp_id)
+            return camp.model_copy(deep=True) if camp is not None else None
 
     def get_vehicle(self, vehicle_id: str) -> Vehicle | None:
+        """Return a thread-safe deep copy of the fleet vehicle."""
         with self._lock:
-            for v in self.vehicles:
-                if v.id == vehicle_id:
-                    return v
-            return None
+            vehicle = self._get_vehicle_mut(vehicle_id)
+            return vehicle.model_copy(deep=True) if vehicle is not None else None
 
     def find_nearest_open_node(self, lat: float, lng: float) -> str:
         """Return the graph node ID closest to the given coordinates."""
@@ -190,24 +205,13 @@ class SimulationEngine:
                         vehicle.status = VehicleStatus.REROUTING
                         affected_vehicles.append(vehicle.id)
 
-                # Ensure an active convoy showcases mid-journey bridge diversion even if baseline finished
-                if not affected_vehicles:
-                    trk1 = self.get_vehicle("TRK-01")
-                    if trk1 is not None:
-                        trk1.status = VehicleStatus.REROUTING
-                        trk1.current_node_id = "JCT-TKR"
-                        trk1.lat, trk1.lng = 17.4280, 78.5450
-                        trk1.position = [17.4280, 78.5450]
-                        trk1.assigned_camp_id = "CAMP-MUSI"
-                        trk1.route_edge_ids = ["EDGE-TKR-CHD", "EDGE-CHD-MUSI"]
-                        affected_vehicles.append(trk1.id)
-
                 self._append_log(
-                    f"BRIDGE_COLLAPSE triggered: arterial segments {', '.join(affected_edges)} BLOCKED. Active convoys diverted mid-journey."
+                    f"BRIDGE_COLLAPSE triggered: arterial segments {', '.join(affected_edges)} BLOCKED. "
+                    f"{len(affected_vehicles)} active convoy(s) flagged for mid-journey diversion."
                 )
 
             elif disruption_type == DisruptionType.CAMP_SURGE_AND_STOCKOUT:
-                sec_depot = self.get_depot("DEP-SEC")
+                sec_depot = self._get_depot_mut("DEP-SEC")
                 if sec_depot is not None:
                     sec_depot.inventory.trauma_kits = 0
                     sec_depot.inventory.water_liters = min(sec_depot.inventory.water_liters, 1200)
@@ -241,40 +245,45 @@ class SimulationEngine:
                 "affected_camps": affected_camps,
             }
 
+    def _cap_bundle(
+        self,
+        depot: Depot,
+        requested: SupplyBundle,
+        max_payload_kg: float,
+    ) -> SupplyBundle:
+        """Cap requested supply bundle to depot available inventory and vehicle payload."""
+        capped = SupplyBundle(
+            water_liters=min(requested.water_liters, depot.inventory.water_liters),
+            trauma_kits=min(requested.trauma_kits, depot.inventory.trauma_kits),
+            food_rations=min(requested.food_rations, depot.inventory.food_rations),
+            portable_generators=min(
+                requested.portable_generators, depot.inventory.portable_generators
+            ),
+        )
+        weight = capped.total_weight_kg()
+        if weight > max_payload_kg and weight > 0:
+            scale = (max_payload_kg * 0.98) / weight
+            capped = SupplyBundle(
+                water_liters=int(capped.water_liters * scale),
+                trauma_kits=int(capped.trauma_kits * scale),
+                food_rations=int(capped.food_rations * scale),
+                portable_generators=int(capped.portable_generators * scale),
+            )
+        return capped
+
     def clamp_and_deduct_inventory(
         self,
         depot_id: str,
         requested: SupplyBundle,
         max_payload_kg: float,
     ) -> SupplyBundle:
-        """Strictly cap allocation to available depot inventory and truck payload."""
+        """Strictly cap allocation to available depot inventory and deduct immediately."""
         with self._lock:
-            depot = self.get_depot(depot_id)
+            depot = self._get_depot_mut(depot_id)
             if depot is None:
                 return SupplyBundle()
 
-            # Step 1: Never exceed depot inventory
-            capped = SupplyBundle(
-                water_liters=min(requested.water_liters, depot.inventory.water_liters),
-                trauma_kits=min(requested.trauma_kits, depot.inventory.trauma_kits),
-                food_rations=min(requested.food_rations, depot.inventory.food_rations),
-                portable_generators=min(
-                    requested.portable_generators, depot.inventory.portable_generators
-                ),
-            )
-
-            # Step 2: Enforce vehicle max_payload_kg proportionally if overweight
-            weight = capped.total_weight_kg()
-            if weight > max_payload_kg and weight > 0:
-                scale = (max_payload_kg * 0.98) / weight
-                capped = SupplyBundle(
-                    water_liters=int(capped.water_liters * scale),
-                    trauma_kits=int(capped.trauma_kits * scale),
-                    food_rations=int(capped.food_rations * scale),
-                    portable_generators=int(capped.portable_generators * scale),
-                )
-
-            # Deduct safely from depot stock
+            capped = self._cap_bundle(depot, requested, max_payload_kg)
             depot.inventory.water_liters = max(0, depot.inventory.water_liters - capped.water_liters)
             depot.inventory.trauma_kits = max(0, depot.inventory.trauma_kits - capped.trauma_kits)
             depot.inventory.food_rations = max(0, depot.inventory.food_rations - capped.food_rations)
@@ -282,6 +291,86 @@ class SimulationEngine:
                 0, depot.inventory.portable_generators - capped.portable_generators
             )
             return capped
+
+    def reserve_inventory(
+        self,
+        depot_id: str,
+        requested: SupplyBundle,
+        max_payload_kg: float,
+    ) -> SupplyBundle:
+        """Move capped quantities from depot.inventory to depot.reserved pending approval."""
+        with self._lock:
+            depot = self._get_depot_mut(depot_id)
+            if depot is None:
+                return SupplyBundle()
+
+            capped = self._cap_bundle(depot, requested, max_payload_kg)
+            depot.inventory.water_liters = max(0, depot.inventory.water_liters - capped.water_liters)
+            depot.inventory.trauma_kits = max(0, depot.inventory.trauma_kits - capped.trauma_kits)
+            depot.inventory.food_rations = max(0, depot.inventory.food_rations - capped.food_rations)
+            depot.inventory.portable_generators = max(
+                0, depot.inventory.portable_generators - capped.portable_generators
+            )
+
+            depot.reserved.water_liters += capped.water_liters
+            depot.reserved.trauma_kits += capped.trauma_kits
+            depot.reserved.food_rations += capped.food_rations
+            depot.reserved.portable_generators += capped.portable_generators
+            return capped
+
+    def _commit_reserved_inventory(
+        self,
+        depot_id: str,
+        cargo: SupplyBundle,
+        camp_id: str,
+    ) -> None:
+        """Commit reserved depot stock and credit camp fulfillment on approval/override."""
+        depot = self._get_depot_mut(depot_id)
+        if depot is not None:
+            depot.reserved.water_liters = max(0, depot.reserved.water_liters - cargo.water_liters)
+            depot.reserved.trauma_kits = max(0, depot.reserved.trauma_kits - cargo.trauma_kits)
+            depot.reserved.food_rations = max(0, depot.reserved.food_rations - cargo.food_rations)
+            depot.reserved.portable_generators = max(
+                0, depot.reserved.portable_generators - cargo.portable_generators
+            )
+        camp = self._get_camp_mut(camp_id)
+        if camp is not None:
+            camp.fulfilled.water_liters += cargo.water_liters
+            camp.fulfilled.trauma_kits += cargo.trauma_kits
+            camp.fulfilled.food_rations += cargo.food_rations
+            camp.fulfilled.portable_generators += cargo.portable_generators
+
+    def _release_inventory(
+        self,
+        depot_id: str,
+        cargo: SupplyBundle,
+        camp_id: str,
+        was_committed: bool,
+    ) -> None:
+        """Return stock to depot.inventory and un-credit camp fulfillment on rejection."""
+        depot = self._get_depot_mut(depot_id)
+        if depot is not None:
+            if not was_committed:
+                depot.reserved.water_liters = max(0, depot.reserved.water_liters - cargo.water_liters)
+                depot.reserved.trauma_kits = max(0, depot.reserved.trauma_kits - cargo.trauma_kits)
+                depot.reserved.food_rations = max(0, depot.reserved.food_rations - cargo.food_rations)
+                depot.reserved.portable_generators = max(
+                    0, depot.reserved.portable_generators - cargo.portable_generators
+                )
+            depot.inventory.water_liters += cargo.water_liters
+            depot.inventory.trauma_kits += cargo.trauma_kits
+            depot.inventory.food_rations += cargo.food_rations
+            depot.inventory.portable_generators += cargo.portable_generators
+
+        if was_committed:
+            camp = self._get_camp_mut(camp_id)
+            if camp is not None:
+                camp.fulfilled.water_liters = max(0, camp.fulfilled.water_liters - cargo.water_liters)
+                camp.fulfilled.trauma_kits = max(0, camp.fulfilled.trauma_kits - cargo.trauma_kits)
+                camp.fulfilled.food_rations = max(0, camp.fulfilled.food_rations - cargo.food_rations)
+                camp.fulfilled.portable_generators = max(
+                    0, camp.fulfilled.portable_generators - cargo.portable_generators
+                )
 
     def apply_dispatch_plan(
         self,
@@ -301,13 +390,14 @@ class SimulationEngine:
                 d
                 for d in self.dispatches
                 if d.vehicle_id not in reassigned_vehicles
-                and d.approval_status != DispatchApprovalStatus.EXECUTED
+                and d.approval_status
+                not in (DispatchApprovalStatus.EXECUTED, DispatchApprovalStatus.REJECTED)
             ]
 
             for order in orders:
-                vehicle = self.get_vehicle(order.vehicle_id)
-                camp = self.get_camp(order.camp_id)
-                depot = self.get_depot(order.depot_id)
+                vehicle = self._get_vehicle_mut(order.vehicle_id)
+                camp = self._get_camp_mut(order.camp_id)
+                depot = self._get_depot_mut(order.depot_id)
                 if vehicle is None or camp is None or depot is None:
                     continue
 
@@ -333,9 +423,20 @@ class SimulationEngine:
                     order.backup_route = safe_backup
                     order.route_risk_score = safe_primary.route_risk_score
 
-                # Deduct cargo cleanly if this is a fresh allocation (skip double-charging mid-journey reroute)
+                needs_approval = order.route_risk_score > 7.0
+
                 if is_mid_journey_reroute:
                     actual_cargo = vehicle.cargo.model_copy()
+                    order.stock_committed = True
+                elif needs_approval:
+                    actual_cargo = self.reserve_inventory(
+                        depot_id=depot.id,
+                        requested=order.cargo,
+                        max_payload_kg=vehicle.max_payload_kg,
+                    )
+                    if actual_cargo.is_empty():
+                        continue
+                    order.stock_committed = False
                 else:
                     actual_cargo = self.clamp_and_deduct_inventory(
                         depot_id=depot.id,
@@ -344,17 +445,16 @@ class SimulationEngine:
                     )
                     if actual_cargo.is_empty():
                         continue
-                    # Credit camp fulfillment ledger
                     camp.fulfilled.water_liters += actual_cargo.water_liters
                     camp.fulfilled.trauma_kits += actual_cargo.trauma_kits
                     camp.fulfilled.food_rations += actual_cargo.food_rations
                     camp.fulfilled.portable_generators += actual_cargo.portable_generators
+                    order.stock_committed = True
 
                 order.cargo = actual_cargo
                 order.cargo_weight_kg = actual_cargo.total_weight_kg()
 
-                # Enforce governance invariant: route_risk_score > 7 -> REQUIRES_HUMAN_APPROVAL
-                if order.route_risk_score > 7.0:
+                if needs_approval:
                     order.requires_human_approval = True
                     order.approval_status = DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL
                     vehicle.status = VehicleStatus.REROUTING
@@ -372,7 +472,7 @@ class SimulationEngine:
                 vehicle.route_risk_score = order.route_risk_score
                 if not is_mid_journey_reroute:
                     vehicle.current_node_id = depot.node_id
-                    vehicle.progress_pct = 10.0
+                    vehicle.progress_pct = 0.0 if needs_approval else 10.0
                     lat, lng = _interpolate_polyline(vehicle.route_coordinates, vehicle.progress_pct)
                     vehicle.lat = lat
                     vehicle.lng = lng
@@ -385,38 +485,56 @@ class SimulationEngine:
                 self._append_log(
                     f"Swarm Coordinator dispatched/rerouted {len(applied)} convoy order(s) in {self.last_swarm_latency_ms} ms."
                 )
-            return applied
+            return [o.model_copy(deep=True) for o in applied]
 
     def approve_dispatch(self, dispatch_id: str) -> DispatchOrder | None:
-        """Human operator approves a high-risk dispatch order."""
+        """Human operator approves a high-risk dispatch order and commits reserved stock."""
         with self._lock:
             for order in self.dispatches:
                 if order.dispatch_id == dispatch_id:
+                    if order.approval_status == DispatchApprovalStatus.REJECTED:
+                        return None
+                    if not order.stock_committed:
+                        self._commit_reserved_inventory(
+                            depot_id=order.depot_id,
+                            cargo=order.cargo,
+                            camp_id=order.camp_id,
+                        )
+                        order.stock_committed = True
                     order.approval_status = DispatchApprovalStatus.APPROVED
                     order.requires_human_approval = False
-                    vehicle = self.get_vehicle(order.vehicle_id)
+                    vehicle = self._get_vehicle_mut(order.vehicle_id)
                     if vehicle is not None:
                         vehicle.status = VehicleStatus.EN_ROUTE
                     self._append_log(
                         f"Human operator APPROVED dispatch {dispatch_id} ({order.vehicle_id} -> {order.camp_name})."
                     )
-                    return order
+                    return order.model_copy(deep=True)
             return None
 
     def override_dispatch_route(self, dispatch_id: str) -> DispatchOrder | None:
-        """Human operator overrides primary route with safer backup corridor."""
+        """Human operator overrides primary route with safer backup corridor and commits stock."""
         with self._lock:
             graph = self.get_graph()
             for order in self.dispatches:
                 if order.dispatch_id != dispatch_id:
                     continue
+                if order.approval_status == DispatchApprovalStatus.REJECTED:
+                    return None
 
-                vehicle = self.get_vehicle(order.vehicle_id)
-                camp = self.get_camp(order.camp_id)
+                if not order.stock_committed:
+                    self._commit_reserved_inventory(
+                        depot_id=order.depot_id,
+                        cargo=order.cargo,
+                        camp_id=order.camp_id,
+                    )
+                    order.stock_committed = True
+
+                vehicle = self._get_vehicle_mut(order.vehicle_id)
+                camp = self._get_camp_mut(order.camp_id)
                 chosen: RouteOption | None = order.backup_route
 
                 if chosen is None and vehicle is not None and camp is not None:
-                    # Compute alternate penalized route on demand
                     _, chosen = graph.find_primary_and_backup_routes(
                         vehicle.current_node_id,
                         camp.node_id,
@@ -451,7 +569,51 @@ class SimulationEngine:
                 self._append_log(
                     f"Human operator OVERRODE route for {dispatch_id} ({order.vehicle_id} -> {order.camp_name})."
                 )
-                return order
+                return order.model_copy(deep=True)
+            return None
+
+    def reject_dispatch(self, dispatch_id: str) -> DispatchOrder | None:
+        """Human operator rejects a dispatch: releases stock, un-credits camp, frees vehicle."""
+        with self._lock:
+            for order in self.dispatches:
+                if order.dispatch_id != dispatch_id:
+                    continue
+                if order.approval_status == DispatchApprovalStatus.REJECTED:
+                    return order.model_copy(deep=True)
+
+                self._release_inventory(
+                    depot_id=order.depot_id,
+                    cargo=order.cargo,
+                    camp_id=order.camp_id,
+                    was_committed=order.stock_committed,
+                )
+                order.stock_committed = False
+                order.requires_human_approval = False
+                order.approval_status = DispatchApprovalStatus.REJECTED
+
+                vehicle = self._get_vehicle_mut(order.vehicle_id)
+                if vehicle is not None:
+                    home_depot = self._get_depot_mut(vehicle.assigned_depot)
+                    vehicle.status = VehicleStatus.IDLE
+                    vehicle.assigned_camp_id = None
+                    vehicle.cargo = SupplyBundle()
+                    vehicle.current_load_kg = 0.0
+                    vehicle.route_coordinates = []
+                    vehicle.route_edge_ids = []
+                    vehicle.eta_minutes = 0.0
+                    vehicle.route_risk_score = 1.0
+                    vehicle.progress_pct = 0.0
+                    if home_depot is not None:
+                        vehicle.current_node_id = home_depot.node_id
+                        vehicle.lat = home_depot.lat
+                        vehicle.lng = home_depot.lng
+                        vehicle.position = [home_depot.lat, home_depot.lng]
+
+                self._append_log(
+                    f"Human operator REJECTED dispatch {dispatch_id} ({order.vehicle_id} -> {order.camp_name}); "
+                    f"stock released and vehicle returned IDLE."
+                )
+                return order.model_copy(deep=True)
             return None
 
     def advance_fleet_tick(self, step_pct: float = 12.0) -> WorldSnapshot:
@@ -489,7 +651,8 @@ class SimulationEngine:
             active_orders = [
                 d
                 for d in self.dispatches
-                if d.approval_status != DispatchApprovalStatus.EXECUTED
+                if d.approval_status
+                not in (DispatchApprovalStatus.EXECUTED, DispatchApprovalStatus.REJECTED)
             ]
             active_vehicles = [
                 v

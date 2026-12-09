@@ -18,8 +18,8 @@ from backend.agents.schemas import (
 )
 from backend.engine.graph import haversine_km
 from backend.engine.models import (
-    SUPPLY_WEIGHT_KG,
     CampSeverity,
+    DispatchApprovalStatus,
     RoadStatus,
     RouteOption,
     SupplyBundle,
@@ -118,6 +118,17 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
     }
     depot_map = {d.id: d for d in snap.depots}
 
+    # Account for cargo already reserved in pending-approval dispatches
+    pending_by_camp: dict[str, dict[str, int]] = {}
+    for d in snap.dispatches:
+        if d.approval_status == DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL and not d.stock_committed:
+            bucket = pending_by_camp.setdefault(
+                d.camp_id,
+                {"water_liters": 0, "trauma_kits": 0, "food_rations": 0, "portable_generators": 0},
+            )
+            for item, qty in d.cargo.as_dict().items():
+                bucket[item] += qty
+
     sorted_camps = sorted(
         snap.camps,
         key=lambda c: (_SEVERITY_RANK[c.severity], -c.remaining_demands().total_units()),
@@ -128,7 +139,12 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
     camp_depots_used: dict[str, set[str]] = {}
 
     for camp in sorted_camps:
-        rem = camp.remaining_demands().as_dict()
+        raw_rem = camp.remaining_demands().as_dict()
+        pending = pending_by_camp.get(camp.id, {})
+        rem = {
+            item: max(0, raw_rem[item] - pending.get(item, 0))
+            for item in raw_rem
+        }
         if sum(rem.values()) == 0:
             continue
 

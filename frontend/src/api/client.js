@@ -55,4 +55,8 @@ export const apiClient = {
     request(`/api/dispatches/${encodeURIComponent(dispatchId)}/override`, {
       method: 'POST',
     }),
+  rejectDispatch: (dispatchId) =>
+    request(`/api/dispatches/${encodeURIComponent(dispatchId)}/reject`, {
+      method: 'POST',
+    }),
 };
