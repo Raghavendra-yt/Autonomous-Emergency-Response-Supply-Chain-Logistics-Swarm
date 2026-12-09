@@ -246,6 +246,37 @@ export function SwarmPanel({
                   </p>
                 </div>
 
+                {/* Multi-Agent Negotiation Timeline */}
+                {lastSwarm.negotiation_log?.length > 0 && (
+                  <div
+                    className="bg-white border border-[#CEEAD6] rounded-xl p-3 space-y-2"
+                    aria-label="Multi-Agent Negotiation Timeline"
+                  >
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#137333]">
+                      <span>Negotiation &amp; Revision Rounds</span>
+                      <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#E6F4EA] border border-[#CEEAD6]">
+                        {lastSwarm.negotiation_log.length} Revision(s)
+                      </span>
+                    </div>
+                    <ol className="space-y-1.5 text-[11px]">
+                      {lastSwarm.negotiation_log.map((neg, idx) => (
+                        <li
+                          key={`${neg.round_number}-${neg.to_agent}-${idx}`}
+                          className="bg-[#F8F9FA] border border-[#E8EAED] rounded-lg px-2.5 py-2 space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between font-mono text-[10px] text-[#1967D2]">
+                            <span>
+                              Round {neg.round_number}: {neg.from_agent} &rarr; {neg.to_agent}
+                            </span>
+                          </div>
+                          <div className="text-[#C5221F] font-medium">{neg.issue_summary}</div>
+                          <div className="text-[#137333]">{neg.resolution_summary}</div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
                 {/* Step-by-step trace cards */}
                 <div className="space-y-2">
                   {traces.map((step) => {

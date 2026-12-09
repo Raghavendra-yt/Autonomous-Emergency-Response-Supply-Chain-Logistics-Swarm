@@ -25,7 +25,9 @@ from backend.agents.schemas import (
     CoordinatorOutput,
     FleetOutput,
     InventoryOutput,
+    NegotiationEvent,
     ProcurementPlanItem,
+    RevisionRequest,
     RoutingOutput,
     SentinelOutput,
     SwarmCycleResponse,
@@ -427,33 +429,53 @@ class SwarmOrchestrator:
         return res, tools_log
 
     def _run_inventory(
-        self, trigger_reason: str, force_fallback: bool
+        self,
+        trigger_reason: str,
+        force_fallback: bool,
+        revision_requests: list[RevisionRequest] | None = None,
     ) -> tuple[AgentRunResult[InventoryOutput], list[str]]:
         tools_log: list[str] = []
         tools = self.tool_suite.build_inventory_tools(tools_log)
+        rev_note = (
+            f"\nREVISION FEEDBACK FROM COORDINATOR:\n{json.dumps([r.model_dump() for r in revision_requests])}"
+            if revision_requests
+            else ""
+        )
         res = self.runner.run_structured_agent_detailed(
             model_name=self.settings.gemini_flash_model,
             system_instruction=(
                 "You are the Inventory & Supplier Matcher Agent in AegisSwarm. "
                 "Query live depot stock and camp demands. Prioritize CRITICAL camps first, "
-                "never allocate more than available depot stock, and use multi-depot split fulfillment if needed."
+                "never allocate more than available depot stock, respect any Coordinator payload revision caps, "
+                "and use multi-depot split fulfillment or supplier procurement if needed."
             ),
             user_prompt=(
                 f"Trigger context: {trigger_reason}. "
-                "Match regional depot stock against unfulfilled camp demands."
+                f"Match regional depot stock against unfulfilled camp demands.{rev_note}"
             ),
             tools=tools,
             output_schema=InventoryOutput,
-            fallback_fn=lambda: solve_inventory_fallback(self.engine),
+            fallback_fn=lambda: solve_inventory_fallback(
+                self.engine, revision_requests=revision_requests
+            ),
             force_fallback=force_fallback,
         )
         return res, tools_log
 
     def _run_fleet(
-        self, trigger_reason: str, force_fallback: bool
+        self,
+        trigger_reason: str,
+        force_fallback: bool,
+        inventory_output: InventoryOutput | None = None,
+        revision_requests: list[RevisionRequest] | None = None,
     ) -> tuple[AgentRunResult[FleetOutput], list[str]]:
         tools_log: list[str] = []
         tools = self.tool_suite.build_fleet_tools(tools_log)
+        rev_note = (
+            f"\nREVISION FEEDBACK FROM COORDINATOR:\n{json.dumps([r.model_dump() for r in revision_requests])}"
+            if revision_requests
+            else ""
+        )
         res = self.runner.run_structured_agent_detailed(
             model_name=self.settings.gemini_flash_model,
             system_instruction=(
@@ -463,14 +485,193 @@ class SwarmOrchestrator:
             ),
             user_prompt=(
                 f"Trigger context: {trigger_reason}. "
-                "Evaluate fleet telemetry, payload limits, and depot readiness across TRK-01..TRK-06."
+                f"Evaluate fleet telemetry, payload limits, and depot readiness across TRK-01..TRK-06.{rev_note}"
             ),
             tools=tools,
             output_schema=FleetOutput,
-            fallback_fn=lambda: solve_fleet_fallback(self.engine, None),
+            fallback_fn=lambda: solve_fleet_fallback(
+                self.engine, inventory_output, revision_requests=revision_requests
+            ),
             force_fallback=force_fallback,
         )
         return res, tools_log
+
+    def _run_routing(
+        self,
+        sentinel_out: SentinelOutput,
+        inv_out: InventoryOutput,
+        fleet_out: FleetOutput,
+        force_fallback: bool,
+        revision_requests: list[RevisionRequest] | None = None,
+    ) -> tuple[AgentRunResult[RoutingOutput], list[str]]:
+        tools_log: list[str] = []
+        tools = self.tool_suite.build_routing_tools(tools_log)
+        rev_note = (
+            f"\nREVISION FEEDBACK:\n{json.dumps([r.model_dump() for r in revision_requests])}"
+            if revision_requests
+            else ""
+        )
+        res = self.runner.run_structured_agent_detailed(
+            model_name=self.settings.gemini_flash_model,
+            system_instruction=(
+                "You are the Safe Route & Risk Optimizer Agent in AegisSwarm. "
+                "Use compute_safe_route_between and get_road_segments_status to compute primary and backup "
+                "routes avoiding BLOCKED and FLOODED corridors."
+            ),
+            user_prompt=(
+                f"Blocked edges: {sentinel_out.blocked_edge_ids}; Flooded edges: {sentinel_out.flooded_edge_ids}.\n"
+                f"Top Allocations: {json.dumps([a.model_dump() for a in inv_out.allocations[:4]])}\n"
+                f"Ranked Vehicles: {json.dumps([v.model_dump() for v in fleet_out.ranked_vehicles])}\n"
+                f"Compute safe primary and backup route plans for rerouting and ready trucks.{rev_note}"
+            ),
+            tools=tools,
+            output_schema=RoutingOutput,
+            fallback_fn=lambda: solve_routing_fallback(
+                self.engine,
+                sentinel_out,
+                inv_out,
+                fleet_out,
+                revision_requests=revision_requests,
+            ),
+            force_fallback=force_fallback,
+        )
+        return res, tools_log
+
+    def _validate_coordinator_draft(
+        self,
+        coord_out: CoordinatorOutput,
+        route_out: RoutingOutput,
+        round_number: int,
+    ) -> list[RevisionRequest]:
+        """Validate every drafted dispatch against stock, payload, range, and blocked roads."""
+        snap = self.engine.get_snapshot()
+        depot_map = {d.id: d for d in snap.depots}
+        vehicle_map = {v.id: v for v in snap.vehicles}
+        blocked_ids = {e.id for e in snap.edges if e.status == RoadStatus.BLOCKED}
+        plan_by_vehicle = {p.vehicle_id: p for p in route_out.route_plans}
+        cumulative_draw: dict[str, dict[str, int]] = {}
+        requests: list[RevisionRequest] = []
+
+        for dec in coord_out.dispatches:
+            vehicle = vehicle_map.get(dec.vehicle_id)
+            depot = depot_map.get(dec.depot_id)
+            if vehicle is None:
+                requests.append(
+                    RevisionRequest(
+                        round_number=round_number,
+                        target_agent="Fleet",
+                        failure_type="VEHICLE_UNAVAILABLE",
+                        vehicle_id=dec.vehicle_id,
+                        depot_id=dec.depot_id,
+                        camp_id=dec.camp_id,
+                        details=f"Vehicle {dec.vehicle_id} not found or unavailable.",
+                    )
+                )
+                continue
+
+            is_reroute = (
+                vehicle.status == VehicleStatus.REROUTING
+                and vehicle.assigned_camp_id == dec.camp_id
+                and vehicle.cargo.total_units() > 0
+            )
+            cargo = SupplyBundle(
+                water_liters=max(0, dec.water_liters),
+                trauma_kits=max(0, dec.trauma_kits),
+                food_rations=max(0, dec.food_rations),
+                portable_generators=max(0, dec.portable_generators),
+            )
+            weight = cargo.total_weight_kg()
+
+            if not is_reroute:
+                if weight > vehicle.max_payload_kg:
+                    requests.append(
+                        RevisionRequest(
+                            round_number=round_number,
+                            target_agent="Inventory",
+                            failure_type="PAYLOAD_OVERLOAD",
+                            vehicle_id=vehicle.id,
+                            depot_id=dec.depot_id,
+                            camp_id=dec.camp_id,
+                            max_payload_kg=vehicle.max_payload_kg,
+                            details=(
+                                f"{vehicle.id} overloaded ({weight} kg > {vehicle.max_payload_kg} kg max payload)"
+                            ),
+                        )
+                    )
+
+                if depot is not None:
+                    used = cumulative_draw.setdefault(
+                        depot.id,
+                        {
+                            "water_liters": 0,
+                            "trauma_kits": 0,
+                            "food_rations": 0,
+                            "portable_generators": 0,
+                        },
+                    )
+                    avail = depot.inventory.as_dict()
+                    over_items = [
+                        k
+                        for k, q in cargo.as_dict().items()
+                        if used[k] + q > avail[k]
+                    ]
+                    if over_items:
+                        requests.append(
+                            RevisionRequest(
+                                round_number=round_number,
+                                target_agent="Inventory",
+                                failure_type="STOCK_EXCEEDED",
+                                vehicle_id=vehicle.id,
+                                depot_id=depot.id,
+                                camp_id=dec.camp_id,
+                                details=f"Depot {depot.id} stock exceeded for {', '.join(over_items)}",
+                            )
+                        )
+                    for k, q in cargo.as_dict().items():
+                        used[k] += q
+
+            plan = plan_by_vehicle.get(vehicle.id)
+            if plan is None:
+                requests.append(
+                    RevisionRequest(
+                        round_number=round_number,
+                        target_agent="Router",
+                        failure_type="NO_ROUTE",
+                        vehicle_id=vehicle.id,
+                        depot_id=dec.depot_id,
+                        camp_id=dec.camp_id,
+                        details=f"No route plan available for {vehicle.id} -> {dec.camp_id}",
+                    )
+                )
+            elif set(plan.primary_route.edge_ids) & blocked_ids:
+                requests.append(
+                    RevisionRequest(
+                        round_number=round_number,
+                        target_agent="Router",
+                        failure_type="ROUTE_BLOCKED",
+                        vehicle_id=vehicle.id,
+                        depot_id=dec.depot_id,
+                        camp_id=dec.camp_id,
+                        details=f"Route for {vehicle.id} intersects BLOCKED edge(s)",
+                    )
+                )
+            elif plan.primary_route.distance_km > vehicle.fuel_range_km:
+                requests.append(
+                    RevisionRequest(
+                        round_number=round_number,
+                        target_agent="Fleet",
+                        failure_type="RANGE_EXCEEDED",
+                        vehicle_id=vehicle.id,
+                        depot_id=dec.depot_id,
+                        camp_id=dec.camp_id,
+                        details=(
+                            f"Route {plan.primary_route.distance_km} km exceeds {vehicle.id} range "
+                            f"({vehicle.fuel_range_km} km)"
+                        ),
+                    )
+                )
+
+        return requests
 
     def run_swarm_cycle(
         self,
@@ -513,10 +714,152 @@ class SwarmOrchestrator:
 
         sentinel_out = sentinel_res.output
         inv_out = self._sanitize_inventory_output(inv_res.output)
-        placed_procurements = self._apply_procurement_plans(inv_out)
         fleet_out = fleet_res.output
 
         modes_seen.update((sentinel_res.execution_mode, inv_res.execution_mode, fleet_res.execution_mode))
+
+        # ------------------------------------------------------------------
+        # Stage 2: Safe Route & Risk Optimizer Agent
+        # ------------------------------------------------------------------
+        route_res, route_tools_log = self._run_routing(
+            sentinel_out, inv_out, fleet_out, force_fallback
+        )
+        route_out = self._sanitize_routing_output(
+            route_res.output, sentinel_out, inv_out, fleet_out
+        )
+        modes_seen.add(route_res.execution_mode)
+
+        # ------------------------------------------------------------------
+        # Stage 3: Swarm Coordinator + Bounded Multi-Agent Negotiation (<=2 rounds)
+        # ------------------------------------------------------------------
+        coord_tools_log: list[str] = []
+        coord_tools = self.tool_suite.build_coordinator_tools(coord_tools_log)
+        elapsed_so_far_ms = max(
+            1, int((time.perf_counter_ns() - pipeline_start_ns) / 1_000_000)
+        )
+
+        def _draft_coordinator(
+            cur_inv: InventoryOutput,
+            cur_fleet: FleetOutput,
+            cur_route: RoutingOutput,
+        ) -> AgentRunResult[CoordinatorOutput]:
+            elapsed_ms = max(
+                1, int((time.perf_counter_ns() - pipeline_start_ns) / 1_000_000)
+            )
+            return self.runner.run_structured_agent_detailed(
+                model_name=self.settings.gemini_pro_model,
+                system_instruction=(
+                    "You are the Swarm Coordinator & Dispatcher Agent for AegisSwarm. "
+                    "Synthesize outputs from Sentinel, Inventory, Fleet, and Router agents. Resolve conflicts "
+                    "in favor of CRITICAL camps, validate constraints using tools, explain why chosen routes and "
+                    "depots beat rejected alternatives, and flag any dispatch with route_risk_score > 7 as REQUIRES_HUMAN_APPROVAL."
+                ),
+                user_prompt=(
+                    f"Trigger: {trigger_reason}\n"
+                    f"Sentinel: {sentinel_out.model_dump_json()}\n"
+                    f"Inventory: {cur_inv.model_dump_json()}\n"
+                    f"Fleet: {cur_fleet.model_dump_json()}\n"
+                    f"Routing: {cur_route.model_dump_json()}\n"
+                    "Produce final conflict-free Dispatch decisions and transparent Decision Rationale."
+                ),
+                tools=coord_tools,
+                output_schema=CoordinatorOutput,
+                fallback_fn=lambda: solve_coordinator_fallback(
+                    self.engine,
+                    sentinel_out,
+                    cur_inv,
+                    cur_fleet,
+                    cur_route,
+                    latency_ms=elapsed_ms,
+                ),
+                force_fallback=force_fallback,
+            )
+
+        coord_res = _draft_coordinator(inv_out, fleet_out, route_out)
+        coord_out = coord_res.output
+        modes_seen.add(coord_res.execution_mode)
+
+        negotiation_log: list[NegotiationEvent] = []
+        negotiation_conflicts: list[str] = []
+        accumulated_revisions: list[RevisionRequest] = []
+
+        for round_num in range(1, 3):
+            revision_requests = self._validate_coordinator_draft(
+                coord_out, route_out, round_number=round_num
+            )
+            if not revision_requests:
+                break
+
+            accumulated_revisions.extend(revision_requests)
+            targeted_agents = {r.target_agent for r in revision_requests}
+
+            if "Inventory" in targeted_agents:
+                inv_res, inv_tools_log = self._run_inventory(
+                    trigger_reason, force_fallback, revision_requests=accumulated_revisions
+                )
+                inv_out = self._sanitize_inventory_output(inv_res.output)
+                modes_seen.add(inv_res.execution_mode)
+
+            if "Fleet" in targeted_agents:
+                fleet_res, fleet_tools_log = self._run_fleet(
+                    trigger_reason,
+                    force_fallback,
+                    inventory_output=inv_out,
+                    revision_requests=accumulated_revisions,
+                )
+                fleet_out = fleet_res.output
+                modes_seen.add(fleet_res.execution_mode)
+
+            if "Router" in targeted_agents or "Inventory" in targeted_agents or "Fleet" in targeted_agents:
+                route_res, route_tools_log = self._run_routing(
+                    sentinel_out,
+                    inv_out,
+                    fleet_out,
+                    force_fallback,
+                    revision_requests=accumulated_revisions,
+                )
+                route_out = self._sanitize_routing_output(
+                    route_res.output, sentinel_out, inv_out, fleet_out
+                )
+                modes_seen.add(route_res.execution_mode)
+
+            for req in revision_requests:
+                if req.target_agent == "Inventory" and req.failure_type == "PAYLOAD_OVERLOAD":
+                    res_text = (
+                        f"Inventory scaled {req.depot_id}->{req.camp_id} bundle within "
+                        f"{req.max_payload_kg} kg payload cap."
+                    )
+                elif req.target_agent == "Inventory":
+                    res_text = f"Inventory clamped {req.depot_id} allocation strictly to available depot stock."
+                elif req.target_agent == "Fleet":
+                    res_text = f"Fleet promoted alternate feasible truck replacing {req.vehicle_id}."
+                else:
+                    res_text = f"Router recomputed hazard-free corridor for {req.vehicle_id}."
+
+                negotiation_log.append(
+                    NegotiationEvent(
+                        round_number=round_num,
+                        from_agent="Coordinator",
+                        to_agent=req.target_agent,
+                        issue_summary=req.details,
+                        resolution_summary=res_text,
+                    )
+                )
+                negotiation_conflicts.append(
+                    f"[Round {round_num}] Coordinator -> {req.target_agent}: {req.details} -> {res_text}"
+                )
+
+            coord_res = _draft_coordinator(inv_out, fleet_out, route_out)
+            coord_out = coord_res.output
+            modes_seen.add(coord_res.execution_mode)
+
+        # Merge negotiation resolutions into Coordinator conflicts_resolved
+        coord_out.conflicts_resolved = list(
+            dict.fromkeys(list(coord_out.conflicts_resolved) + negotiation_conflicts)
+        )
+
+        # Apply supplier procurement orders only after inventory & dispatches settle
+        placed_procurements = self._apply_procurement_plans(inv_out)
 
         traces.append(
             AgentTraceStep(
@@ -625,35 +968,6 @@ class SwarmOrchestrator:
             )
         )
 
-        # ------------------------------------------------------------------
-        # Stage 2: Safe Route & Risk Optimizer Agent
-        # ------------------------------------------------------------------
-        route_tools_log: list[str] = []
-        route_tools = self.tool_suite.build_routing_tools(route_tools_log)
-        route_res = self.runner.run_structured_agent_detailed(
-            model_name=self.settings.gemini_flash_model,
-            system_instruction=(
-                "You are the Safe Route & Risk Optimizer Agent in AegisSwarm. "
-                "Use compute_safe_route_between and get_road_segments_status to compute primary and backup "
-                "routes avoiding BLOCKED and FLOODED corridors."
-            ),
-            user_prompt=(
-                f"Blocked edges: {sentinel_out.blocked_edge_ids}; Flooded edges: {sentinel_out.flooded_edge_ids}.\n"
-                f"Top Allocations: {json.dumps([a.model_dump() for a in inv_out.allocations[:4]])}\n"
-                f"Ranked Vehicles: {json.dumps([v.model_dump() for v in fleet_out.ranked_vehicles])}\n"
-                "Compute safe primary and backup route plans for rerouting and ready trucks."
-            ),
-            tools=route_tools,
-            output_schema=RoutingOutput,
-            fallback_fn=lambda: solve_routing_fallback(
-                self.engine, sentinel_out, inv_out, fleet_out
-            ),
-            force_fallback=force_fallback,
-        )
-        route_out = self._sanitize_routing_output(
-            route_res.output, sentinel_out, inv_out, fleet_out
-        )
-        modes_seen.add(route_res.execution_mode)
         traces.append(
             AgentTraceStep(
                 step_index=4,
@@ -688,46 +1002,6 @@ class SwarmOrchestrator:
             )
         )
 
-        # ------------------------------------------------------------------
-        # Stage 3: Swarm Coordinator & Dispatcher Agent
-        # ------------------------------------------------------------------
-        coord_tools_log: list[str] = []
-        coord_tools = self.tool_suite.build_coordinator_tools(coord_tools_log)
-        elapsed_so_far_ms = max(
-            1, int((time.perf_counter_ns() - pipeline_start_ns) / 1_000_000)
-        )
-
-        coord_res = self.runner.run_structured_agent_detailed(
-            model_name=self.settings.gemini_pro_model,
-            system_instruction=(
-                "You are the Swarm Coordinator & Dispatcher Agent for AegisSwarm. "
-                "Synthesize outputs from Sentinel, Inventory, Fleet, and Router agents. Resolve conflicts "
-                "in favor of CRITICAL camps, validate constraints using tools, explain why chosen routes and "
-                "depots beat rejected alternatives, and flag any dispatch with route_risk_score > 7 as REQUIRES_HUMAN_APPROVAL."
-            ),
-            user_prompt=(
-                f"Trigger: {trigger_reason}\n"
-                f"Sentinel: {sentinel_out.model_dump_json()}\n"
-                f"Inventory: {inv_out.model_dump_json()}\n"
-                f"Fleet: {fleet_out.model_dump_json()}\n"
-                f"Routing: {route_out.model_dump_json()}\n"
-                "Produce final conflict-free Dispatch decisions and transparent Decision Rationale."
-            ),
-            tools=coord_tools,
-            output_schema=CoordinatorOutput,
-            fallback_fn=lambda: solve_coordinator_fallback(
-                self.engine,
-                sentinel_out,
-                inv_out,
-                fleet_out,
-                route_out,
-                latency_ms=elapsed_so_far_ms,
-            ),
-            force_fallback=force_fallback,
-        )
-        coord_out = coord_res.output
-        modes_seen.add(coord_res.execution_mode)
-
         dispatch_orders = self._build_dispatch_orders(coord_out, route_out)
         if not dispatch_orders and route_out.route_plans:
             fallback_coord = solve_coordinator_fallback(
@@ -737,6 +1011,9 @@ class SwarmOrchestrator:
                 fleet_out,
                 route_out,
                 latency_ms=elapsed_so_far_ms,
+            )
+            fallback_coord.conflicts_resolved = list(
+                dict.fromkeys(list(fallback_coord.conflicts_resolved) + negotiation_conflicts)
             )
             dispatch_orders = self._build_dispatch_orders(fallback_coord, route_out)
             coord_out = fallback_coord
@@ -775,6 +1052,9 @@ class SwarmOrchestrator:
                 ),
                 decision_badges=[
                     f"{len(applied_orders)} Dispatches",
+                    f"{len(negotiation_log)} Negotiations"
+                    if negotiation_log
+                    else "0 Conflicts",
                     f"{review_count} Human Review"
                     if review_count
                     else "All Auto-Cleared",
@@ -802,6 +1082,7 @@ class SwarmOrchestrator:
             parallel_stage_ms=parallel_stage_ms,
             cache_hit=False,
             agent_traces=traces,
+            negotiation_log=negotiation_log,
             dispatches=applied_orders,
             coordinator_rationale=coord_out.decision_rationale,
             snapshot=self.engine.get_snapshot(),

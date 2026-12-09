@@ -954,6 +954,63 @@ def test_suppliers_procurement_and_autonomous_replenishment_cycle() -> None:
     assert unmet_after_receipt < unmet_before_receipt
 
 
+def test_negotiation_loop_corrects_payload_overload_within_two_rounds() -> None:
+    """Crafted state overloading a 3200 kg truck must trigger Coordinator->Inventory negotiation and converge <= 2 rounds."""
+    from backend.config import Settings
+
+    engine = SimulationEngine()
+    # Keep only TRK-05 (3200 kg max payload) IDLE at DEP-SEC, and leave all other trucks EN_ROUTE elsewhere
+    for v in engine.vehicles:
+        if v.id == "TRK-05":
+            v.status = VehicleStatus.IDLE
+            v.assigned_camp_id = None
+            v.cargo = SupplyBundle()
+            v.current_load_kg = 0.0
+            v.current_node_id = "DEP-SEC"
+        else:
+            v.status = VehicleStatus.EN_ROUTE
+            v.assigned_camp_id = "CAMP-PAT"
+
+    # Give CAMP-MUSI a 5200+ kg demand so Inventory initially allocates ~5600 kg (> 3200 kg TRK-05 cap)
+    for c in engine.camps:
+        if c.id == "CAMP-MUSI":
+            c.demands = SupplyBundle(
+                water_liters=4500,
+                trauma_kits=200,
+                food_rations=1500,
+                portable_generators=10,
+            )
+            c.fulfilled = SupplyBundle()
+        else:
+            c.fulfilled = c.demands.model_copy()
+
+    orch = SwarmOrchestrator(
+        engine=engine, settings=Settings(gemini_api_key="", swarm_cache_ttl_seconds=0.0)
+    )
+    res = orch.run_swarm_cycle(
+        trigger_reason="Negotiation Payload Overload Test",
+        force_fallback=True,
+        use_cache=False,
+    )
+
+    assert len(res.negotiation_log) >= 1
+    assert any(
+        ev.from_agent == "Coordinator"
+        and ev.to_agent == "Inventory"
+        and ev.round_number <= 2
+        for ev in res.negotiation_log
+    )
+
+    coord_trace = res.agent_traces[-1]
+    assert any("[Round 1]" in c for c in coord_trace.structured_output["conflicts_resolved"])
+
+    trk5_orders = [d for d in res.dispatches if d.vehicle_id == "TRK-05"]
+    assert len(trk5_orders) == 1
+    assert trk5_orders[0].cargo_weight_kg <= 3200.0
+    assert trk5_orders[0].cargo_weight_kg > 0.0
+
+
+
 
 
 

@@ -183,6 +183,36 @@ class AgentTraceStep(BaseModel):
     structured_output: dict[str, Any] = Field(default_factory=dict)
 
 
+class RevisionRequest(BaseModel):
+    """Structured revision feedback sent by Coordinator during negotiation."""
+
+    round_number: int = Field(ge=1)
+    target_agent: Literal["Inventory", "Fleet", "Router"]
+    failure_type: Literal[
+        "PAYLOAD_OVERLOAD",
+        "STOCK_EXCEEDED",
+        "VEHICLE_UNAVAILABLE",
+        "RANGE_EXCEEDED",
+        "ROUTE_BLOCKED",
+        "NO_ROUTE",
+    ]
+    vehicle_id: str
+    depot_id: str
+    camp_id: str
+    max_payload_kg: float | None = None
+    details: str
+
+
+class NegotiationEvent(BaseModel):
+    """Observable multi-agent negotiation step recorded for the Swarm UI."""
+
+    round_number: int = Field(ge=1)
+    from_agent: str
+    to_agent: str
+    issue_summary: str
+    resolution_summary: str
+
+
 class SwarmCycleResponse(BaseModel):
     """Complete response payload for /api/swarm/dispatch and /api/simulate/disruption."""
 
@@ -194,6 +224,7 @@ class SwarmCycleResponse(BaseModel):
     parallel_stage_ms: int = Field(default=0, ge=0)
     cache_hit: bool = False
     agent_traces: list[AgentTraceStep]
+    negotiation_log: list[NegotiationEvent] = Field(default_factory=list)
     dispatches: list[DispatchOrder]
     coordinator_rationale: str
     snapshot: WorldSnapshot

@@ -11,6 +11,7 @@ from backend.agents.schemas import (
     HazardZone,
     InventoryOutput,
     ProcurementPlanItem,
+    RevisionRequest,
     RoutePlanSummary,
     RoutingOutput,
     SentinelOutput,
@@ -110,10 +111,23 @@ def solve_sentinel_fallback(engine: SimulationEngine) -> SentinelOutput:
     )
 
 
-def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
-    """Match camp demands against depot inventory without exceeding stock caps."""
+def solve_inventory_fallback(
+    engine: SimulationEngine,
+    revision_requests: list[RevisionRequest] | None = None,
+) -> InventoryOutput:
+    """Match camp demands against depot inventory without exceeding stock or payload revisions."""
     snap = engine.get_snapshot()
     graph = engine.get_graph()
+
+    payload_caps: dict[tuple[str, str], float] = {}
+    if revision_requests:
+        for req in revision_requests:
+            if req.target_agent == "Inventory" and req.max_payload_kg is not None:
+                key = (req.depot_id, req.camp_id)
+                prev = payload_caps.get(key)
+                payload_caps[key] = (
+                    min(prev, req.max_payload_kg) if prev is not None else req.max_payload_kg
+                )
 
     # Track virtual stock so cumulative allocations never exceed depot stock
     virtual_stock: dict[str, dict[str, int]] = {
@@ -182,11 +196,16 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
                     continue
 
                 bundle = SupplyBundle(**take)
-                if bundle.total_weight_kg() > 5800.0:
-                    scale = 5600.0 / bundle.total_weight_kg()
+                pair_cap_kg = payload_caps.get((depot_id, camp.id), 5800.0) * 0.96
+                if bundle.total_weight_kg() > pair_cap_kg:
+                    scale = (pair_cap_kg * 0.97) / bundle.total_weight_kg()
                     take = {
                         "water_liters": int(take["water_liters"] * scale),
-                        "trauma_kits": min(stock["trauma_kits"], rem["trauma_kits"], max(1, int(take["trauma_kits"] * scale)))
+                        "trauma_kits": min(
+                            stock["trauma_kits"],
+                            rem["trauma_kits"],
+                            max(0, int(take["trauma_kits"] * scale)),
+                        )
                         if take["trauma_kits"] > 0
                         else 0,
                         "food_rations": int(take["food_rations"] * scale),
@@ -198,8 +217,14 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
                     }
                     for k in take:
                         take[k] = min(take[k], stock[k], rem[k])
-                    while SupplyBundle(**take).total_weight_kg() > 5800.0 and take["water_liters"] > 100:
-                        take["water_liters"] -= 100
+                    while SupplyBundle(**take).total_weight_kg() > pair_cap_kg and take["water_liters"] > 25:
+                        take["water_liters"] -= 25
+                    while SupplyBundle(**take).total_weight_kg() > pair_cap_kg and take["food_rations"] > 10:
+                        take["food_rations"] -= 10
+                    while SupplyBundle(**take).total_weight_kg() > pair_cap_kg and take["portable_generators"] > 0:
+                        take["portable_generators"] -= 1
+                    while SupplyBundle(**take).total_weight_kg() > pair_cap_kg and take["trauma_kits"] > 0:
+                        take["trauma_kits"] -= 1
 
                 if sum(take.values()) == 0:
                     continue
@@ -361,9 +386,15 @@ def solve_inventory_fallback(engine: SimulationEngine) -> InventoryOutput:
 def solve_fleet_fallback(
     engine: SimulationEngine,
     inventory_output: InventoryOutput | None = None,
+    revision_requests: list[RevisionRequest] | None = None,
 ) -> FleetOutput:
     """Rank all 6 vehicles by operational availability, payload capacity, and depot proximity."""
     snap = engine.get_snapshot()
+    rejected_vehicles = {
+        r.vehicle_id
+        for r in (revision_requests or [])
+        if r.target_agent == "Fleet"
+    }
     if inventory_output is not None:
         needed_depots = {a.depot_id for a in inventory_output.allocations}
         priority_camps = [a.camp_id for a in inventory_output.allocations]
@@ -384,7 +415,10 @@ def solve_fleet_fallback(
         rec_camp: str | None = vehicle.assigned_camp_id
         note = ""
 
-        if vehicle.status == VehicleStatus.REROUTING:
+        if vehicle.id in rejected_vehicles:
+            score = 5.0
+            note = f"Excluded during negotiation revision ({vehicle.id} flagged infeasible)."
+        elif vehicle.status == VehicleStatus.REROUTING:
             rerouting_count += 1
             available_count += 1
             score = 97.0
@@ -442,6 +476,7 @@ def solve_routing_fallback(
     sentinel_output: SentinelOutput,
     inventory_output: InventoryOutput,
     fleet_output: FleetOutput,
+    revision_requests: list[RevisionRequest] | None = None,
 ) -> RoutingOutput:
     """Compute safe primary and backup routes for rerouting and newly matched vehicles."""
     snap = engine.get_snapshot()
@@ -449,6 +484,11 @@ def solve_routing_fallback(
     camp_map = {c.id: c for c in snap.camps}
     vehicle_map = {v.id: v for v in snap.vehicles}
     depot_map = {d.id: d for d in snap.depots}
+    excluded_vehicles = {
+        r.vehicle_id
+        for r in (revision_requests or [])
+        if r.target_agent == "Fleet"
+    }
 
     route_plans: list[DispatchRoutePlan] = []
     used_vehicles: set[str] = set()
@@ -490,6 +530,7 @@ def solve_routing_fallback(
         vehicle_map[vr.vehicle_id]
         for vr in fleet_output.ranked_vehicles
         if vr.vehicle_id not in used_vehicles
+        and vr.vehicle_id not in excluded_vehicles
         and vehicle_map[vr.vehicle_id].status in (VehicleStatus.IDLE, VehicleStatus.DELIVERED)
     ]
 
@@ -622,18 +663,6 @@ def solve_coordinator_fallback(
                 food_rations=alloc.food_rations,
                 portable_generators=alloc.portable_generators,
             )
-            # Fit inside truck max_payload_kg cleanly
-            if cargo.total_weight_kg() > vehicle.max_payload_kg:
-                scale = (vehicle.max_payload_kg * 0.96) / cargo.total_weight_kg()
-                cargo = SupplyBundle(
-                    water_liters=int(cargo.water_liters * scale),
-                    trauma_kits=min(
-                        depot.inventory.trauma_kits,
-                        max(0, int(cargo.trauma_kits * scale)),
-                    ),
-                    food_rations=int(cargo.food_rations * scale),
-                    portable_generators=int(cargo.portable_generators * scale),
-                )
             rationale = (
                 f"Dispatched {vehicle.id} from {depot.name} to {camp.severity.value} camp {camp.name} "
                 f"via {' -> '.join(plan.primary_route.node_ids)} ({plan.primary_route.distance_km} km, "
