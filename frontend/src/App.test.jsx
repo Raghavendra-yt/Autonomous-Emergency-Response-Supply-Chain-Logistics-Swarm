@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import axe from 'axe-core'
 import App from './App'
 import { MapErrorBoundary } from './components/MapErrorBoundary'
+import { escapeHtml } from './components/map/mapIcons'
 import { apiClient } from './api/client'
 
 const mockSnapshot = {
@@ -342,5 +343,10 @@ describe('AegisSwarm Command Center Dashboard', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Leaflet tile failure')
     expect(screen.getByLabelText('Reload Tactical Map')).toBeInTheDocument()
     consoleErr.mockRestore()
+  })
+
+  it('escapes HTML entities in Leaflet marker icon strings', () => {
+    const escaped = escapeHtml('<img src=x onerror="alert(1)">\'&')
+    expect(escaped).toBe('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&#39;&amp;')
   })
 })

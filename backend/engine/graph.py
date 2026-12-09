@@ -145,6 +145,66 @@ class RoadGraph:
                 coords.extend(seg_coords)
         return coords
 
+    def _reconstruct_route_option(
+        self,
+        end_node: str,
+        came_from: dict[str, tuple[str, RoadEdge]],
+        weather_severity: int,
+    ) -> RouteOption:
+        """Build a scored RouteOption from A* predecessor pointers."""
+        node_ids: list[str] = [end_node]
+        edges_used: list[RoadEdge] = []
+        cursor = end_node
+        while cursor in came_from:
+            prev_node, edge = came_from[cursor]
+            node_ids.append(prev_node)
+            edges_used.append(edge)
+            cursor = prev_node
+        node_ids.reverse()
+        edges_used.reverse()
+
+        edge_ids = [e.id for e in edges_used]
+        distance_km = round(sum(e.distance_km for e in edges_used), 2)
+        eta_minutes = round(
+            sum(self._edge_eta_minutes(e, weather_severity) for e in edges_used),
+            1,
+        )
+        route_risk = self._compute_route_risk(edges_used, weather_severity)
+        uses_flooded = any(e.status == RoadStatus.FLOODED for e in edges_used)
+
+        blocked, flooded = self.get_hazard_edges()
+        used_set = set(edge_ids)
+        avoided = [
+            f"{e.id} ({e.name}: {e.status.value})"
+            for e in (blocked + flooded)
+            if e.id not in used_set
+        ]
+
+        return RouteOption(
+            node_ids=node_ids,
+            edge_ids=edge_ids,
+            coordinates=self._assemble_coordinates(node_ids, edge_ids),
+            distance_km=distance_km,
+            eta_minutes=eta_minutes,
+            route_risk_score=route_risk,
+            uses_flooded_segments=uses_flooded,
+            avoided_hazards=avoided,
+        )
+
+    def _identity_route_option(self, start_node: str) -> RouteOption:
+        node = self.nodes[start_node]
+        blocked, flooded = self.get_hazard_edges()
+        return RouteOption(
+            node_ids=[start_node],
+            edge_ids=[],
+            coordinates=[[node.lat, node.lng]],
+            distance_km=0.0,
+            eta_minutes=0.0,
+            route_risk_score=1.0,
+            uses_flooded_segments=False,
+            avoided_hazards=[e.id for e in blocked + flooded],
+        )
+
     def _run_astar(
         self,
         start_node: str,
@@ -156,23 +216,11 @@ class RoadGraph:
         """Execute A* shortest safe-path search between two graph nodes."""
         if start_node not in self.nodes or end_node not in self.nodes:
             return None
-
         if start_node == end_node:
-            node = self.nodes[start_node]
-            blocked, flooded = self.get_hazard_edges()
-            return RouteOption(
-                node_ids=[start_node],
-                edge_ids=[],
-                coordinates=[[node.lat, node.lng]],
-                distance_km=0.0,
-                eta_minutes=0.0,
-                route_risk_score=1.0,
-                uses_flooded_segments=False,
-                avoided_hazards=[e.id for e in blocked + flooded],
-            )
+            return self._identity_route_option(start_node)
 
         goal = self.nodes[end_node]
-        # Assume max unobstructed convoy speed ~75 km/h => 0.8 min/km lower bound
+
         def heuristic(node_id: str) -> float:
             n = self.nodes[node_id]
             return haversine_km(n.lat, n.lng, goal.lat, goal.lng) * 0.75
@@ -184,47 +232,10 @@ class RoadGraph:
 
         while open_heap:
             _, current_g, current = heapq.heappop(open_heap)
+            if current == end_node:
+                return self._reconstruct_route_option(end_node, came_from, weather_severity)
             if current in closed:
                 continue
-            if current == end_node:
-                node_ids: list[str] = [end_node]
-                edges_used: list[RoadEdge] = []
-                cursor = end_node
-                while cursor in came_from:
-                    prev_node, edge = came_from[cursor]
-                    node_ids.append(prev_node)
-                    edges_used.append(edge)
-                    cursor = prev_node
-                node_ids.reverse()
-                edges_used.reverse()
-
-                edge_ids = [e.id for e in edges_used]
-                distance_km = round(sum(e.distance_km for e in edges_used), 2)
-                eta_minutes = round(
-                    sum(self._edge_eta_minutes(e, weather_severity) for e in edges_used),
-                    1,
-                )
-                route_risk = self._compute_route_risk(edges_used, weather_severity)
-                uses_flooded = any(e.status == RoadStatus.FLOODED for e in edges_used)
-
-                blocked, flooded = self.get_hazard_edges()
-                used_set = set(edge_ids)
-                avoided = [
-                    f"{e.id} ({e.name}: {e.status.value})"
-                    for e in (blocked + flooded)
-                    if e.id not in used_set
-                ]
-
-                return RouteOption(
-                    node_ids=node_ids,
-                    edge_ids=edge_ids,
-                    coordinates=self._assemble_coordinates(node_ids, edge_ids),
-                    distance_km=distance_km,
-                    eta_minutes=eta_minutes,
-                    route_risk_score=route_risk,
-                    uses_flooded_segments=uses_flooded,
-                    avoided_hazards=avoided,
-                )
 
             closed.add(current)
             for neighbor, edge in self.adjacency.get(current, []):
@@ -236,14 +247,10 @@ class RoadGraph:
                     exclude_flooded=exclude_flooded,
                     penalized_edge_ids=penalized_edge_ids,
                 )
-                if step_cost is None:
-                    continue
-                tentative_g = current_g + step_cost
-                if tentative_g < g_score.get(neighbor, float("inf")):
+                if step_cost is not None and (tentative_g := current_g + step_cost) < g_score.get(neighbor, float("inf")):
                     g_score[neighbor] = tentative_g
                     came_from[neighbor] = (current, edge)
-                    f_val = tentative_g + heuristic(neighbor)
-                    heapq.heappush(open_heap, (f_val, tentative_g, neighbor))
+                    heapq.heappush(open_heap, (tentative_g + heuristic(neighbor), tentative_g, neighbor))
 
         return None
 

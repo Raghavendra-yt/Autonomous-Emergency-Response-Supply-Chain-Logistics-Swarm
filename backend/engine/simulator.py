@@ -177,97 +177,106 @@ class SimulationEngine:
                     best_id = node.id
             return best_id
 
+    def _trigger_flash_flood(self) -> tuple[list[str], list[str], list[str]]:
+        affected_edges: list[str] = []
+        for edge in self.edges:
+            if edge.is_low_lying:
+                edge.status = RoadStatus.FLOODED
+                edge.flood_risk_level = max(edge.flood_risk_level, 9)
+                affected_edges.append(edge.id)
+
+        self.weather = WeatherTelemetry(
+            region="Hyderabad & Musi River Basin",
+            severity_score=9,
+            rainfall_mm_hr=104.5,
+            wind_kph=56.0,
+            flood_warning=True,
+            advisory=(
+                "RED ALERT: Flash flood surge across Musi River basin. "
+                "Low-lying causeways and riverfront links inundated."
+            ),
+        )
+        flooded_set = set(affected_edges)
+        affected_vehicles = [
+            v.id
+            for v in self.vehicles
+            if v.status == VehicleStatus.EN_ROUTE and (set(v.route_edge_ids) & flooded_set)
+        ]
+        for v in self.vehicles:
+            if v.id in affected_vehicles:
+                v.status = VehicleStatus.REROUTING
+
+        self._append_log(
+            f"FLASH_FLOOD triggered: {len(affected_edges)} low-lying river segments marked FLOODED; weather severity spiked to 9/10."
+        )
+        return affected_edges, affected_vehicles, []
+
+    def _trigger_bridge_collapse(self) -> tuple[list[str], list[str], list[str]]:
+        affected_edges: list[str] = []
+        for edge in self.edges:
+            if edge.is_primary_arterial:
+                edge.status = RoadStatus.BLOCKED
+                affected_edges.append(edge.id)
+
+        blocked_set = set(affected_edges)
+        affected_vehicles: list[str] = []
+        for vehicle in self.vehicles:
+            if vehicle.status in (VehicleStatus.EN_ROUTE, VehicleStatus.REROUTING) and (
+                set(vehicle.route_edge_ids) & blocked_set
+            ):
+                vehicle.status = VehicleStatus.REROUTING
+                affected_vehicles.append(vehicle.id)
+
+        self._append_log(
+            f"BRIDGE_COLLAPSE triggered: arterial segments {', '.join(affected_edges)} BLOCKED. "
+            f"{len(affected_vehicles)} active convoy(s) flagged for mid-journey diversion."
+        )
+        return affected_edges, affected_vehicles, []
+
+    def _trigger_camp_surge(self) -> tuple[list[str], list[str], list[str]]:
+        sec_depot = self._get_depot_mut("DEP-SEC")
+        if sec_depot is not None:
+            sec_depot.inventory.trauma_kits = 0
+            sec_depot.inventory.water_liters = min(sec_depot.inventory.water_liters, 1200)
+
+        surge_specs = {
+            "CAMP-MUSI": (700, 7500, 4200, 24, "SURGE ALERT: Mass casualty inflow; trauma kit & water surge."),
+            "CAMP-NAG": (650, 6800, 3800, 20, "SURGE ALERT: Secondary evacuation wave; split fulfillment required."),
+        }
+        affected_camps: list[str] = []
+        for camp in self.camps:
+            spec = surge_specs.get(camp.id)
+            if spec is None:
+                continue
+            trauma, water, food, gens, notes = spec
+            camp.severity = CampSeverity.CRITICAL
+            camp.demands.trauma_kits += trauma
+            camp.demands.water_liters += water
+            camp.demands.food_rations += food
+            camp.demands.portable_generators += gens
+            camp.notes = notes
+            affected_camps.append(camp.id)
+
+        self._append_log(
+            "CAMP_SURGE_AND_STOCKOUT triggered: Secunderabad Depot trauma_kits depleted to 0; CAMP-MUSI & CAMP-NAG demands spiked."
+        )
+        return [], [], affected_camps
+
     def trigger_disruption(self, disruption_type: DisruptionType) -> dict[str, object]:
         """Mutate live world state for one of the 3 emergency scenario triggers."""
         with self._lock:
             self.active_disruption = disruption_type.value
-            affected_edges: list[str] = []
-            affected_vehicles: list[str] = []
-            affected_camps: list[str] = []
-
-            if disruption_type == DisruptionType.FLASH_FLOOD:
-                for edge in self.edges:
-                    if edge.is_low_lying:
-                        edge.status = RoadStatus.FLOODED
-                        edge.flood_risk_level = max(edge.flood_risk_level, 9)
-                        affected_edges.append(edge.id)
-
-                self.weather = WeatherTelemetry(
-                    region="Hyderabad & Musi River Basin",
-                    severity_score=9,
-                    rainfall_mm_hr=104.5,
-                    wind_kph=56.0,
-                    flood_warning=True,
-                    advisory=(
-                        "RED ALERT: Flash flood surge across Musi River basin. "
-                        "Low-lying causeways and riverfront links inundated."
-                    ),
-                )
-
-                flooded_set = set(affected_edges)
-                for vehicle in self.vehicles:
-                    if vehicle.status == VehicleStatus.EN_ROUTE and (
-                        set(vehicle.route_edge_ids) & flooded_set
-                    ):
-                        vehicle.status = VehicleStatus.REROUTING
-                        affected_vehicles.append(vehicle.id)
-
-                self._append_log(
-                    f"FLASH_FLOOD triggered: {len(affected_edges)} low-lying river segments marked FLOODED; weather severity spiked to 9/10."
-                )
-
-            elif disruption_type == DisruptionType.BRIDGE_COLLAPSE:
-                for edge in self.edges:
-                    if edge.is_primary_arterial:
-                        edge.status = RoadStatus.BLOCKED
-                        affected_edges.append(edge.id)
-
-                blocked_set = set(affected_edges)
-                for vehicle in self.vehicles:
-                    if vehicle.status in (VehicleStatus.EN_ROUTE, VehicleStatus.REROUTING) and (
-                        set(vehicle.route_edge_ids) & blocked_set
-                    ):
-                        vehicle.status = VehicleStatus.REROUTING
-                        affected_vehicles.append(vehicle.id)
-
-                self._append_log(
-                    f"BRIDGE_COLLAPSE triggered: arterial segments {', '.join(affected_edges)} BLOCKED. "
-                    f"{len(affected_vehicles)} active convoy(s) flagged for mid-journey diversion."
-                )
-
-            elif disruption_type == DisruptionType.CAMP_SURGE_AND_STOCKOUT:
-                sec_depot = self._get_depot_mut("DEP-SEC")
-                if sec_depot is not None:
-                    sec_depot.inventory.trauma_kits = 0
-                    sec_depot.inventory.water_liters = min(sec_depot.inventory.water_liters, 1200)
-
-                for camp in self.camps:
-                    if camp.id == "CAMP-MUSI":
-                        camp.severity = CampSeverity.CRITICAL
-                        camp.demands.trauma_kits += 700
-                        camp.demands.water_liters += 7500
-                        camp.demands.food_rations += 4200
-                        camp.demands.portable_generators += 24
-                        camp.notes = "SURGE ALERT: Mass casualty inflow; trauma kit & water surge."
-                        affected_camps.append(camp.id)
-                    elif camp.id == "CAMP-NAG":
-                        camp.severity = CampSeverity.CRITICAL
-                        camp.demands.trauma_kits += 650
-                        camp.demands.water_liters += 6800
-                        camp.demands.food_rations += 3800
-                        camp.demands.portable_generators += 20
-                        camp.notes = "SURGE ALERT: Secondary evacuation wave; split fulfillment required."
-                        affected_camps.append(camp.id)
-
-                self._append_log(
-                    "CAMP_SURGE_AND_STOCKOUT triggered: Secunderabad Depot trauma_kits depleted to 0; CAMP-MUSI & CAMP-NAG demands spiked."
-                )
-
+            handlers = {
+                DisruptionType.FLASH_FLOOD: self._trigger_flash_flood,
+                DisruptionType.BRIDGE_COLLAPSE: self._trigger_bridge_collapse,
+                DisruptionType.CAMP_SURGE_AND_STOCKOUT: self._trigger_camp_surge,
+            }
+            edges, vehicles, camps = handlers[disruption_type]()
             return {
                 "disruption_type": disruption_type.value,
-                "affected_edges": affected_edges,
-                "affected_vehicles": affected_vehicles,
-                "affected_camps": affected_camps,
+                "affected_edges": edges,
+                "affected_vehicles": vehicles,
+                "affected_camps": camps,
             }
 
     def _cap_bundle(
@@ -397,6 +406,96 @@ class SimulationEngine:
                     0, camp.fulfilled.portable_generators - cargo.portable_generators
                 )
 
+    def _apply_single_dispatch_order(
+        self,
+        order: DispatchOrder,
+        graph: RoadGraph,
+        blocked_ids: set[str],
+    ) -> DispatchOrder | None:
+        vehicle = self._get_vehicle_mut(order.vehicle_id)
+        camp = self._get_camp_mut(order.camp_id)
+        depot = self._get_depot_mut(order.depot_id)
+        if vehicle is None or camp is None or depot is None:
+            return None
+
+        is_reroute = (
+            vehicle.status == VehicleStatus.REROUTING
+            and vehicle.assigned_camp_id == order.camp_id
+            and vehicle.cargo.total_units() > 0
+        )
+
+        if set(order.primary_route.edge_ids) & blocked_ids:
+            route_start = vehicle.current_node_id if is_reroute else depot.node_id
+            safe_primary, safe_backup = graph.find_primary_and_backup_routes(
+                route_start,
+                camp.node_id,
+                weather_severity=self.weather.severity_score,
+            )
+            if safe_primary is None:
+                return None
+            order.primary_route = safe_primary
+            order.backup_route = safe_backup
+            order.route_risk_score = safe_primary.route_risk_score
+
+        needs_approval = order.route_risk_score > 7.0
+        actual_cargo = self._allocate_order_cargo(
+            order, vehicle, depot, camp, is_reroute=is_reroute, needs_approval=needs_approval
+        )
+        if actual_cargo is None:
+            return None
+
+        order.cargo = actual_cargo
+        order.cargo_weight_kg = actual_cargo.total_weight_kg()
+        order.requires_human_approval = needs_approval
+        order.approval_status = (
+            DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL
+            if needs_approval
+            else DispatchApprovalStatus.APPROVED
+        )
+        vehicle.status = VehicleStatus.REROUTING if needs_approval else VehicleStatus.EN_ROUTE
+        vehicle.assigned_camp_id = camp.id
+        vehicle.cargo = actual_cargo
+        vehicle.current_load_kg = actual_cargo.total_weight_kg()
+        vehicle.route_coordinates = list(order.primary_route.coordinates)
+        vehicle.route_edge_ids = list(order.primary_route.edge_ids)
+        vehicle.eta_minutes = order.primary_route.eta_minutes
+        vehicle.route_risk_score = order.route_risk_score
+        if not is_reroute:
+            vehicle.current_node_id = depot.node_id
+            vehicle.progress_pct = 0.0 if needs_approval else 10.0
+            lat, lng = _interpolate_polyline(vehicle.route_coordinates, vehicle.progress_pct)
+            vehicle.lat = lat
+            vehicle.lng = lng
+            vehicle.position = [lat, lng]
+        return order
+
+    def _allocate_order_cargo(
+        self,
+        order: DispatchOrder,
+        vehicle: Vehicle,
+        depot: Depot,
+        camp: ReliefCamp,
+        *,
+        is_reroute: bool,
+        needs_approval: bool,
+    ) -> SupplyBundle | None:
+        if is_reroute:
+            order.stock_committed = True
+            return vehicle.cargo.model_copy()
+        if needs_approval:
+            reserved = self.reserve_inventory(depot.id, order.cargo, vehicle.max_payload_kg)
+            order.stock_committed = False
+            return None if reserved.is_empty() else reserved
+        deducted = self.clamp_and_deduct_inventory(depot.id, order.cargo, vehicle.max_payload_kg)
+        if deducted.is_empty():
+            return None
+        camp.fulfilled.water_liters += deducted.water_liters
+        camp.fulfilled.trauma_kits += deducted.trauma_kits
+        camp.fulfilled.food_rations += deducted.food_rations
+        camp.fulfilled.portable_generators += deducted.portable_generators
+        order.stock_committed = True
+        return deducted
+
     def apply_dispatch_plan(
         self,
         orders: list[DispatchOrder],
@@ -405,11 +504,8 @@ class SimulationEngine:
         """Apply validated dispatch orders to vehicles and camps without negative stock."""
         with self._lock:
             self.last_swarm_latency_ms = max(1, int(swarm_latency_ms))
-            applied: list[DispatchOrder] = []
             graph = self.get_graph()
             blocked_ids = {e.id for e in self.edges if e.status == RoadStatus.BLOCKED}
-
-            # Keep non-replaced active dispatches unless vehicle is reassigned
             reassigned_vehicles = {o.vehicle_id for o in orders}
             preserved_dispatches = [
                 d
@@ -419,92 +515,11 @@ class SimulationEngine:
                 not in (DispatchApprovalStatus.EXECUTED, DispatchApprovalStatus.REJECTED)
             ]
 
-            for order in orders:
-                vehicle = self._get_vehicle_mut(order.vehicle_id)
-                camp = self._get_camp_mut(order.camp_id)
-                depot = self._get_depot_mut(order.depot_id)
-                if vehicle is None or camp is None or depot is None:
-                    continue
-
-                is_mid_journey_reroute = (
-                    vehicle.status == VehicleStatus.REROUTING
-                    and vehicle.assigned_camp_id == order.camp_id
-                    and vehicle.cargo.total_units() > 0
-                )
-
-                # Guarantee route never uses BLOCKED edges
-                if set(order.primary_route.edge_ids) & blocked_ids:
-                    route_start = (
-                        vehicle.current_node_id if is_mid_journey_reroute else depot.node_id
-                    )
-                    safe_primary, safe_backup = graph.find_primary_and_backup_routes(
-                        route_start,
-                        camp.node_id,
-                        weather_severity=self.weather.severity_score,
-                    )
-                    if safe_primary is None:
-                        continue
-                    order.primary_route = safe_primary
-                    order.backup_route = safe_backup
-                    order.route_risk_score = safe_primary.route_risk_score
-
-                needs_approval = order.route_risk_score > 7.0
-
-                if is_mid_journey_reroute:
-                    actual_cargo = vehicle.cargo.model_copy()
-                    order.stock_committed = True
-                elif needs_approval:
-                    actual_cargo = self.reserve_inventory(
-                        depot_id=depot.id,
-                        requested=order.cargo,
-                        max_payload_kg=vehicle.max_payload_kg,
-                    )
-                    if actual_cargo.is_empty():
-                        continue
-                    order.stock_committed = False
-                else:
-                    actual_cargo = self.clamp_and_deduct_inventory(
-                        depot_id=depot.id,
-                        requested=order.cargo,
-                        max_payload_kg=vehicle.max_payload_kg,
-                    )
-                    if actual_cargo.is_empty():
-                        continue
-                    camp.fulfilled.water_liters += actual_cargo.water_liters
-                    camp.fulfilled.trauma_kits += actual_cargo.trauma_kits
-                    camp.fulfilled.food_rations += actual_cargo.food_rations
-                    camp.fulfilled.portable_generators += actual_cargo.portable_generators
-                    order.stock_committed = True
-
-                order.cargo = actual_cargo
-                order.cargo_weight_kg = actual_cargo.total_weight_kg()
-
-                if needs_approval:
-                    order.requires_human_approval = True
-                    order.approval_status = DispatchApprovalStatus.REQUIRES_HUMAN_APPROVAL
-                    vehicle.status = VehicleStatus.REROUTING
-                else:
-                    order.requires_human_approval = False
-                    order.approval_status = DispatchApprovalStatus.APPROVED
-                    vehicle.status = VehicleStatus.EN_ROUTE
-
-                vehicle.assigned_camp_id = camp.id
-                vehicle.cargo = actual_cargo
-                vehicle.current_load_kg = actual_cargo.total_weight_kg()
-                vehicle.route_coordinates = list(order.primary_route.coordinates)
-                vehicle.route_edge_ids = list(order.primary_route.edge_ids)
-                vehicle.eta_minutes = order.primary_route.eta_minutes
-                vehicle.route_risk_score = order.route_risk_score
-                if not is_mid_journey_reroute:
-                    vehicle.current_node_id = depot.node_id
-                    vehicle.progress_pct = 0.0 if needs_approval else 10.0
-                    lat, lng = _interpolate_polyline(vehicle.route_coordinates, vehicle.progress_pct)
-                    vehicle.lat = lat
-                    vehicle.lng = lng
-                    vehicle.position = [lat, lng]
-
-                applied.append(order)
-
+            applied = [
+                done
+                for order in orders
+                if (done := self._apply_single_dispatch_order(order, graph, blocked_ids)) is not None
+            ]
             self.dispatches = applied + preserved_dispatches
             if applied:
                 self._append_log(

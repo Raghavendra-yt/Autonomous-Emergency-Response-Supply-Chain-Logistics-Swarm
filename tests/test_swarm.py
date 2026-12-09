@@ -1334,6 +1334,38 @@ def test_spa_static_serving_and_api_404_isolation(tmp_path) -> None:
     assert api_404.json()["detail"] == "API endpoint not found."
 
 
+def test_rate_limiter_bounded_memory_and_orchestrator_cache_eviction() -> None:
+    """Verify rate limiter key eviction and orchestrator cache TTL/capacity pruning."""
+    import time
+
+    from backend.api.rate_limiter import SlidingWindowRateLimiter
+    from backend.config import Settings
+
+    limiter = SlidingWindowRateLimiter(
+        max_requests_per_minute=2, window_seconds=0.02, max_tracked_keys=16
+    )
+    for idx in range(40):
+        allowed, _ = limiter.allow(f"10.0.0.{idx}")
+        assert allowed is True
+    assert len(limiter._hits) <= 16
+
+    time.sleep(0.03)
+    assert limiter.allow("10.0.1.99") == (True, 0)
+    limiter.reset()
+    assert len(limiter._hits) == 0
+
+    engine = SimulationEngine()
+    orch = SwarmOrchestrator(
+        engine=engine,
+        settings=Settings(gemini_api_key="", swarm_cache_ttl_seconds=60.0),
+    )
+    sample = orch.run_swarm_cycle(force_fallback=True, use_cache=False)
+    for idx in range(75):
+        orch._store_cached_cycle(f"hash-{idx}", sample)
+    assert len(orch._response_cache) <= 64
+
+
+
 
 
 

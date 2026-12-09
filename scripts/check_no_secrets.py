@@ -74,38 +74,37 @@ def list_tracked_files() -> list[Path]:
         ]
 
 
+def _scan_line(rel: Path, lineno: int, line: str) -> list[str]:
+    found = [f"{rel}:{lineno}: matched {label}" for label, pat in KEY_PATTERNS if pat.search(line)]
+    match = ENV_ASSIGN_PATTERN.match(line)
+    if match:
+        val = match.group(1).strip()
+        if val.lower() not in PLACEHOLDER_VALUES and not val.startswith("${"):
+            found.append(
+                f"{rel}:{lineno}: non-placeholder secret assignment for {line.split('=')[0].strip()}"
+            )
+    return found
+
+
 def scan_files(files: list[Path]) -> list[str]:
     """Return a list of violation descriptions found across files."""
     violations: list[str] = []
+    skipped_exts = {".png", ".jpg", ".jpeg", ".ico", ".woff", ".woff2", ".svg"}
     for path in files:
         if not path.exists() or not path.is_file():
             continue
-        if path.name == ".env" or (
-            path.name.startswith(".env.") and path.name != ".env.example"
-        ):
+        if path.name == ".env" or (path.name.startswith(".env.") and path.name != ".env.example"):
             violations.append(f"Secret env file should not be tracked: {path.relative_to(ROOT_DIR)}")
             continue
-        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".ico", ".woff", ".woff2", ".svg"}:
+        if path.suffix.lower() in skipped_exts:
             continue
-        # Skip self-test fixtures only? No — keep test patterns crafted without matching real lengths
         try:
             content = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-
         rel = path.relative_to(ROOT_DIR)
         for lineno, line in enumerate(content.splitlines(), start=1):
-            for label, pattern in KEY_PATTERNS:
-                if pattern.search(line):
-                    violations.append(f"{rel}:{lineno}: matched {label}")
-
-            m = ENV_ASSIGN_PATTERN.match(line)
-            if m:
-                val = m.group(1).strip()
-                if val.lower() not in PLACEHOLDER_VALUES and not val.startswith("${"):
-                    violations.append(
-                        f"{rel}:{lineno}: non-placeholder secret assignment for {line.split('=')[0].strip()}"
-                    )
+            violations.extend(_scan_line(rel, lineno, line))
     return violations
 
 

@@ -148,61 +148,57 @@ class AutonomousMonitor:
         if reset_cooldown:
             self._last_swarm_mono = -10_000.0
 
-    def detect_triggers(self, snap: WorldSnapshot | None = None) -> list[str]:
-        """Diff current state against baseline and return descriptive trigger causes."""
-        current_snap = snap or self.engine.get_snapshot()
-        current = self._build_baseline(current_snap)
+    def _detect_hazard_and_stock_triggers(self, current: MonitorBaseline) -> list[str]:
         triggers: list[str] = []
-
-        # 1. New BLOCKED or FLOODED edges
         new_hazards = sorted(current.hazard_edges - self._baseline.hazard_edges)
         if new_hazards:
             triggers.append(f"New hazard edges ({', '.join(new_hazards[:4])})")
-
-        # 2. Weather severity jump >= 2
         if abs(current.weather_severity - self._baseline.weather_severity) >= 2:
             triggers.append(
                 f"Weather severity shifted {self._baseline.weather_severity}->{current.weather_severity}/10"
             )
-
-        # 3. Depot item crossed below low-stock threshold
         new_low = sorted(current.depot_low_stock - self._baseline.depot_low_stock)
         if new_low:
             formatted = [f"{dep}:{item}" for dep, item in new_low[:3]]
             triggers.append(f"Low depot stock ({', '.join(formatted)})")
+        return triggers
 
-        # 4. Camp demand increase or severity change
+    def _detect_camp_and_vehicle_triggers(
+        self, current: MonitorBaseline, current_snap: WorldSnapshot
+    ) -> list[str]:
+        triggers: list[str] = []
         for camp_id, cur_sig in current.camp_signatures.items():
             prev_sig = self._baseline.camp_signatures.get(camp_id)
             if prev_sig is None:
                 triggers.append(f"New relief camp {camp_id}")
-                continue
-            if cur_sig[0] != prev_sig[0]:
+            elif cur_sig[0] != prev_sig[0]:
                 triggers.append(f"Camp {camp_id} severity changed {prev_sig[0]}->{cur_sig[0]}")
             elif any(cur_sig[i] > prev_sig[i] for i in range(1, 5)):
                 triggers.append(f"Camp {camp_id} demand surged")
 
-        # 5. Active vehicle whose current route now traverses a hazard edge
         for vehicle in current_snap.vehicles:
-            if vehicle.status in (VehicleStatus.EN_ROUTE, VehicleStatus.REROUTING):
-                hit = sorted(set(vehicle.route_edge_ids) & current.hazard_edges)
-                if hit:
-                    triggers.append(
-                        f"Vehicle {vehicle.id} route intersects hazard ({', '.join(hit[:2])})"
-                    )
+            if vehicle.status not in (VehicleStatus.EN_ROUTE, VehicleStatus.REROUTING):
+                continue
+            hit = sorted(set(vehicle.route_edge_ids) & current.hazard_edges)
+            if hit:
+                triggers.append(f"Vehicle {vehicle.id} route intersects hazard ({', '.join(hit[:2])})")
 
-        # 6. Unmet shortfalls with newly available stock
-        has_unmet_demand = any(
-            c.remaining_demands().total_units() > 0 for c in current_snap.camps
-        )
-        stock_replenished = any(
+        has_unmet = any(c.remaining_demands().total_units() > 0 for c in current_snap.camps)
+        replenished = any(
             current.depot_total_units.get(d_id, 0) > self._baseline.depot_total_units.get(d_id, 0)
             for d_id in current.depot_total_units
         )
-        if has_unmet_demand and stock_replenished:
+        if has_unmet and replenished:
             triggers.append("New stock available to close unmet camp shortfalls")
-
         return triggers
+
+    def detect_triggers(self, snap: WorldSnapshot | None = None) -> list[str]:
+        """Diff current state against baseline and return descriptive trigger causes."""
+        current_snap = snap or self.engine.get_snapshot()
+        current = self._build_baseline(current_snap)
+        return self._detect_hazard_and_stock_triggers(current) + self._detect_camp_and_vehicle_triggers(
+            current, current_snap
+        )
 
     async def run_tick(self) -> SwarmCycleResponse | None:
         """Run one monitor cycle: refresh weather, advance fleet, evaluate triggers."""

@@ -455,20 +455,16 @@ def advance_simulation_tick(
     )
 
 
-@router.post(
-    "/dispatches/{dispatch_id}/approve",
-    response_model=DispatchActionResponse,
-    dependencies=[Depends(_require_admin_key)],
-)
-def approve_dispatch_order(
+def _apply_dispatch_governance(
     request: Request,
-    dispatch_id: DispatchIdPath,
+    dispatch_id: str,
+    action_fn: Any,
 ) -> DispatchActionResponse:
-    """Human operator approves a high-risk dispatch order."""
+    """Shared handler for approve, override, and reject HITL governance actions."""
     engine = _get_engine(request)
     monitor = _get_monitor(request)
     broadcaster = _get_broadcaster(request)
-    updated = engine.approve_dispatch(dispatch_id)
+    updated = action_fn(engine, dispatch_id)
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Dispatch '{dispatch_id}' not found.")
     snapshot = engine.get_snapshot()
@@ -480,6 +476,23 @@ def approve_dispatch_order(
         {"snapshot": snapshot.model_dump(), "monitor": monitor.get_status()},
     )
     return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
+
+
+@router.post(
+    "/dispatches/{dispatch_id}/approve",
+    response_model=DispatchActionResponse,
+    dependencies=[Depends(_require_admin_key)],
+)
+def approve_dispatch_order(
+    request: Request,
+    dispatch_id: DispatchIdPath,
+) -> DispatchActionResponse:
+    """Human operator approves a high-risk dispatch order."""
+    return _apply_dispatch_governance(
+        request,
+        dispatch_id,
+        lambda eng, did: eng.approve_dispatch(did),
+    )
 
 
 @router.post(
@@ -492,21 +505,11 @@ def override_dispatch_route(
     dispatch_id: DispatchIdPath,
 ) -> DispatchActionResponse:
     """Human operator overrides a dispatch to its backup safe corridor."""
-    engine = _get_engine(request)
-    monitor = _get_monitor(request)
-    broadcaster = _get_broadcaster(request)
-    updated = engine.override_dispatch_route(dispatch_id)
-    if updated is None:
-        raise HTTPException(status_code=404, detail=f"Dispatch '{dispatch_id}' not found.")
-    snapshot = engine.get_snapshot()
-    if request.app.state.last_swarm is not None:
-        request.app.state.last_swarm.snapshot = snapshot
-        request.app.state.last_swarm.dispatches = snapshot.dispatches
-    broadcaster.publish(
-        "snapshot",
-        {"snapshot": snapshot.model_dump(), "monitor": monitor.get_status()},
+    return _apply_dispatch_governance(
+        request,
+        dispatch_id,
+        lambda eng, did: eng.override_dispatch_route(did),
     )
-    return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
 
 
 @router.post(
@@ -519,18 +522,8 @@ def reject_dispatch_order(
     dispatch_id: DispatchIdPath,
 ) -> DispatchActionResponse:
     """Human operator rejects a dispatch: releases reserved stock, un-credits camp, frees vehicle."""
-    engine = _get_engine(request)
-    monitor = _get_monitor(request)
-    broadcaster = _get_broadcaster(request)
-    updated = engine.reject_dispatch(dispatch_id)
-    if updated is None:
-        raise HTTPException(status_code=404, detail=f"Dispatch '{dispatch_id}' not found.")
-    snapshot = engine.get_snapshot()
-    if request.app.state.last_swarm is not None:
-        request.app.state.last_swarm.snapshot = snapshot
-        request.app.state.last_swarm.dispatches = snapshot.dispatches
-    broadcaster.publish(
-        "snapshot",
-        {"snapshot": snapshot.model_dump(), "monitor": monitor.get_status()},
+    return _apply_dispatch_governance(
+        request,
+        dispatch_id,
+        lambda eng, did: eng.reject_dispatch(did),
     )
-    return DispatchActionResponse(dispatch=updated, snapshot=snapshot)
